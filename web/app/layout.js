@@ -1,7 +1,6 @@
 import Link from 'next/link';
 import { IBM_Plex_Sans, IBM_Plex_Mono } from 'next/font/google';
-import { MainNav } from '../components/main-nav';
-import { HeaderClock } from '../components/header-clock';
+import { HeaderChrome } from '../components/header-chrome';
 import './globals.css';
 
 const plexSans = IBM_Plex_Sans({
@@ -37,13 +36,7 @@ export default function RootLayout({ children }) {
               </span>
             </div>
           </Link>
-          <MainNav />
-          <div className="ml-auto hidden items-center gap-4 md:flex">
-            <HeaderClock />
-            <div className="flex h-[30px] w-[30px] items-center justify-center rounded-full border border-white/10 bg-[#1A2338] text-[11px] font-semibold text-[#9DB4E8]">
-              MS
-            </div>
-          </div>
+          <HeaderChrome />
         </header>
         <main className="mx-auto max-w-[1400px] px-4 py-6 sm:px-6">{children}</main>
       </body>

@@ -20,6 +20,9 @@ export async function middleware(request) {
     pathname === '/privacy' ||
     pathname === '/terms' ||
     pathname.startsWith('/api/cron/') ||
+    // Sign out only clears the cookie; it must work even when the session
+    // has already expired.
+    pathname === '/api/auth/signout' ||
     // Sign in with Google starts and finishes here before there is a session.
     // The callback enforces ALLOWED_EMAILS itself.
     pathname === '/api/google/connect' ||
