@@ -71,6 +71,6 @@ When someone writes back, the note shows Replied under Recently sent. Their repl
 
 - Vercel project marathon-crm-dashboard, Root Directory web/. Data in Neon Postgres.
 - Sign in is Google only. ALLOWED_EMAILS is a comma separated list; the first address is the owner (Mike), whose sign in sets the sending Gmail. Others can sign in without replacing it. Removing an address locks that person out on their next click.
-- Env vars: DATABASE_URL, ANTHROPIC_API_KEY, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, TOKEN_ENC_KEY, ALLOWED_EMAILS, CRON_SECRET. Optional: GOOGLE_REDIRECT_URI (defaults to the site's own /api/google/callback), SESSION_SECRET, SHOW_PROSPECTING=1 to show the Phase B screens, PIPELINE_MODE=outbound to turn outbound drafting on (off by default).
+- Env vars: DATABASE_URL, ANTHROPIC_API_KEY, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, TOKEN_ENC_KEY, ALLOWED_EMAILS, CRON_SECRET. Optional: GOOGLE_REDIRECT_URI (defaults to the site's own /api/google/callback), SESSION_SECRET, SHOW_PROSPECTING=1 to show the Phase B screens, PIPELINE_MODE=outbound to turn outbound drafting on (off by default), ENABLE_PHASE_B_CRONS=1 to let the weekday pipeline and digest crons do work (off by default; they return "skipped" without it).
 - Every host used for sign in needs its /api/google/callback added as an Authorized redirect URI on the Google OAuth client.
 - Tests: npm run test:auth, npm run test:gmail, npm run test:keepwarm.

@@ -26,14 +26,15 @@ accents) implemented from the Claude Design handoff.
 - `POST /api/prospects/[id]/approve` — set draft status to `approved`
 - `POST /api/prospects/[id]/send` — set status to `sent`, returns `mailto:` link
 
-All pages and API routes sit behind a shared-password gate
-(`DASHBOARD_PASSWORD`); `/login` sets an httpOnly session cookie.
+All pages and API routes sit behind Google sign in. Only addresses on
+`ALLOWED_EMAILS` get in; `/login` sets a signed httpOnly session cookie.
+There is no shared password any more.
 
 ## Local development
 
 ```bash
 cd web
-cp .env.example .env   # fill in DATABASE_URL (Neon) and DASHBOARD_PASSWORD
+cp .env.example .env   # fill in the required values listed at the top of the file
 npm install
 npm run introspect     # sanity-check the live schema + data
 npm run dev            # http://localhost:3000
@@ -45,7 +46,8 @@ npm run dev            # http://localhost:3000
 2. Add environment variables (Production + Preview):
    - `DATABASE_URL` — the same Neon connection string the pipeline uses
      (include `sslmode=require`).
-   - `DASHBOARD_PASSWORD` — the shared dashboard password.
+   - The rest of the variables in `.env.example` (Google sign in,
+     `ALLOWED_EMAILS`, `TOKEN_ENC_KEY`, `CRON_SECRET`, and so on).
 3. Deploy. No other configuration is needed — the app talks to Neon through
    `@neondatabase/serverless` (SQL over HTTPS), Neon's recommended driver for
    Vercel serverless. It also avoids raw-TCP egress restrictions in
