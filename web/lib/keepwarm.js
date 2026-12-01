@@ -261,7 +261,11 @@ async function createWeeklyTouches({ force = false } = {}) {
   const s = await getSettings();
   if (s.paused && !force) return { drafted: 0, waiting: 0, paused: true, errors: [] };
 
-  const waiting = (await db.query(`SELECT count(*)::int AS n FROM touches WHERE status = 'pending'`)).rows[0].n;
+  // Only notes for people still on keep warm count against the weekly room.
+  const waiting = (await db.query(
+    `SELECT count(*)::int AS n FROM touches t JOIN contacts c ON c.id = t.contact_id
+     WHERE t.status = 'pending' AND c.keep_warm`
+  )).rows[0].n;
   const room = Math.max(0, s.weekly_max - waiting);
   const errors = [];
   let drafted = 0;
@@ -295,13 +299,16 @@ async function createWeeklyTouches({ force = false } = {}) {
   return { drafted, waiting: waiting + drafted, errors };
 }
 
+// Waiting notes. People removed from keep warm drop out of This Week and the
+// Sunday email. Their pending rows are left alone (not deleted or skipped),
+// so putting someone back on keep warm brings their note back.
 async function listQueue() {
   const r = await db.query(
     `SELECT t.id, t.subject, t.body, t.created_at, t.contact_id,
             c.name, c.title, c.email, c.relationship_note, c.list_tab, c.last_touch_at, c.cadence_days,
             co.name AS company
      FROM touches t JOIN contacts c ON c.id = t.contact_id JOIN companies co ON co.id = c.company_id
-     WHERE t.status = 'pending'
+     WHERE t.status = 'pending' AND c.keep_warm
      ORDER BY t.created_at, t.id`
   );
   return r.rows;
@@ -352,6 +359,7 @@ async function sendTouch(id, { subject, body } = {}) {
   const t = await getTouch(id);
   if (!t || t.status !== 'pending') throw new Error('That note is no longer waiting');
   const contact = await contactForDraft(t.contact_id);
+  if (!contact?.keep_warm) throw new Error(`${contact?.name || 'This person'} was removed from keep warm, so this note was not sent.`);
   if (!contact?.email) throw new Error(`No email address for ${contact?.name || 'this person'}. Add one on the People page.`);
   if (!(await google.isConnected())) throw new Error('Gmail is not connected. Connect it in Settings.');
 
