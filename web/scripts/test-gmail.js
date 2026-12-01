@@ -101,6 +101,51 @@ test('exchangeCode posts the code to the token endpoint through the mock client'
   }
 });
 
+test('invalid_grant on refresh becomes a plain Reconnect Gmail message', async () => {
+  const db = require('../lib/db');
+  const realQuery = db.query;
+  db.query = async (sql) => {
+    if (/FROM gmail_accounts/.test(sql)) {
+      return { rows: [{ id: 1, email: 'owner@example.com', refresh_token_enc: encrypt('r'), access_token_enc: null, expires_at: null }] };
+    }
+    return { rows: [] };
+  };
+  google.setHttp(async () => ({ ok: false, status: 400, json: async () => ({ error: 'invalid_grant', error_description: 'Token has been expired or revoked.' }) }));
+  const realError = console.error;
+  console.error = () => {};
+  try {
+    await assert.rejects(google.getAccount(), (err) => {
+      assert.strictEqual(err.message, google.RECONNECT_MESSAGE);
+      assert.match(err.message, /Reconnect Gmail/);
+      assert.ok(!/invalid_grant|expired or revoked/.test(err.message), 'raw Google text is not shown');
+      assert.strictEqual(err.code, 'GMAIL_RECONNECT');
+      assert.ok(google.isReconnectError(err));
+      return true;
+    });
+  } finally {
+    console.error = realError;
+    google.setHttp(null);
+    db.query = realQuery;
+  }
+});
+
+test('other token errors are passed through unchanged', async () => {
+  const db = require('../lib/db');
+  const realQuery = db.query;
+  db.query = async () => ({ rows: [{ id: 1, email: 'owner@example.com', refresh_token_enc: encrypt('r'), access_token_enc: null, expires_at: null }] });
+  google.setHttp(async () => ({ ok: false, status: 500, json: async () => ({ error: 'backend_error' }) }));
+  try {
+    await assert.rejects(google.getAccount(), (err) => {
+      assert.match(err.message, /backend_error/);
+      assert.ok(!google.isReconnectError(err));
+      return true;
+    });
+  } finally {
+    google.setHttp(null);
+    db.query = realQuery;
+  }
+});
+
 test('token endpoint errors surface without the secret', async () => {
   google.setHttp(async () => ({ ok: false, status: 400, json: async () => ({ error: 'invalid_grant', error_description: 'Bad Request' }) }));
   try {

@@ -32,6 +32,7 @@ export function GmailButton({ gmail, configured }) {
     return (
       <div className="flex flex-wrap items-center gap-3">
         <span className="flex items-center gap-2 text-sm text-emerald-400"><Check className="h-4 w-4" /> Connected as {gmail.email}</span>
+        <a href="/api/google/connect?mode=gmail" className="text-xs text-muted-foreground underline underline-offset-4 hover:text-foreground">Reconnect Gmail</a>
         <a href="/api/google/connect?mode=gmail" className="text-xs text-muted-foreground underline-offset-4 hover:underline">Use a different account</a>
       </div>
     );
@@ -40,6 +41,29 @@ export function GmailButton({ gmail, configured }) {
     <a href="/api/google/connect?mode=gmail" className="inline-flex h-11 items-center gap-2 rounded-md bg-white px-5 text-sm font-semibold text-[#1F1F1F] hover:bg-white/90">
       <Mail className="h-4 w-4" /> Connect Gmail
     </a>
+  );
+}
+
+// "Sending from: <address>". sender comes from /api/keepwarm/setup:
+// { email, owner, is_owner }. The owner is the first address on
+// ALLOWED_EMAILS. Warns when notes would go out from anyone else's Gmail.
+export function SenderLine({ sender }) {
+  if (!sender?.email) {
+    return <p className="text-xs text-amber-400">Sending from: nobody yet. Connect Gmail in Settings to send.</p>;
+  }
+  return (
+    <div className="space-y-1">
+      <p className="text-xs text-muted-foreground">
+        Sending from: <span className="font-medium text-foreground">{sender.email}</span>
+      </p>
+      {!sender.is_owner && (
+        <p className="rounded-md border border-amber-500/30 bg-amber-500/10 p-2 text-xs text-amber-300">
+          {sender.owner
+            ? <>This is not the owner&apos;s Gmail ({sender.owner}). Notes will go out from {sender.email}. If that is wrong, sign in as {sender.owner} and tap Reconnect Gmail in Settings.</>
+            : <>No owner address is set (ALLOWED_EMAILS is empty), so this sender cannot be checked.</>}
+        </p>
+      )}
+    </div>
   );
 }
 
