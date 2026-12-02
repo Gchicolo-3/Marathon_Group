@@ -7,6 +7,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/ca
 import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
 import { Textarea } from '../../components/ui/textarea';
+import { SenderLine } from '../../components/keepwarm/pieces';
 
 function fmt(d) {
   return d ? new Date(d).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
@@ -19,10 +20,12 @@ function NoteCard({ note, gmail, onGone, onUpdated }) {
   const [showRedo, setShowRedo] = useState(false);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
+  const [reconnect, setReconnect] = useState(false);
 
   async function act(action, extra = {}) {
     setBusy(action);
     setError('');
+    setReconnect(false);
     try {
       const res = await fetch(`/api/keepwarm/touches/${note.id}`, {
         method: 'POST',
@@ -30,7 +33,10 @@ function NoteCard({ note, gmail, onGone, onUpdated }) {
         body: JSON.stringify({ action, ...extra }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Something went wrong');
+      if (!res.ok) {
+        if (data.code === 'GMAIL_RECONNECT') setReconnect(true);
+        throw new Error(data.error || 'Something went wrong');
+      }
       if (action === 'redo') {
         setSubject(data.subject);
         setBody(data.body);
@@ -87,7 +93,13 @@ function NoteCard({ note, gmail, onGone, onUpdated }) {
           </Button>
         </div>
         {!gmail && <p className="text-xs text-amber-400">Connect Gmail in Settings to send.</p>}
-        {error && <p className="text-sm text-red-400">{error}</p>}
+        {error && !reconnect && <p className="text-sm text-red-400">{error}</p>}
+        {reconnect && (
+          <p className="text-sm text-amber-300">
+            Gmail needs to be reconnected before this can send.{' '}
+            <Link href="/settings" className="font-semibold underline">Go to Settings and tap Reconnect Gmail</Link>, then come back and tap Send. Your note is still here.
+          </p>
+        )}
       </CardContent>
     </Card>
   );
@@ -146,6 +158,7 @@ export default function KeepWarmPage() {
         <p className="text-sm text-muted-foreground">
           Short notes to people in your network, written in your voice. Edit anything, tap Send, and it goes from your Gmail. Nothing sends on its own.
         </p>
+        {setup.google_configured && <div className="mt-2"><SenderLine sender={setup.sender} /></div>}
       </div>
 
       {needsSetup && (

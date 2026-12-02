@@ -23,3 +23,46 @@ assert.strictEqual(spreadOffsetDays(12, 90), 0);
 assert.strictEqual(spreadOffsetDays(5, 7), 0);
 
 console.log('keep warm parse tests passed');
+
+// Phase B cron switch: off unless exactly "1".
+const { phaseBCronsEnabled } = require('../lib/flags');
+assert.strictEqual(phaseBCronsEnabled({}), false);
+assert.strictEqual(phaseBCronsEnabled({ ENABLE_PHASE_B_CRONS: '' }), false);
+assert.strictEqual(phaseBCronsEnabled({ ENABLE_PHASE_B_CRONS: 'true' }), false);
+assert.strictEqual(phaseBCronsEnabled({ ENABLE_PHASE_B_CRONS: '0' }), false);
+assert.strictEqual(phaseBCronsEnabled({ ENABLE_PHASE_B_CRONS: '1' }), true);
+assert.strictEqual(phaseBCronsEnabled({ ENABLE_PHASE_B_CRONS: ' 1 ' }), true);
+
+// vercel.json still schedules the Phase A jobs.
+const crons = require('../vercel.json').crons.map((c) => c.path);
+assert.ok(crons.includes('/api/cron/keepwarm'), 'keep warm Sunday cron is scheduled');
+assert.ok(crons.includes('/api/cron/replies'), 'reply reader cron is scheduled');
+
+console.log('flag tests passed');
+
+// People removed from keep warm drop out of the waiting notes. The database
+// is stubbed: these check the SQL and the guard, not Postgres.
+(async () => {
+  const db = require('../lib/db');
+  const keepwarm = require('../lib/keepwarm');
+  const seen = [];
+  db.query = async (sql, params) => {
+    seen.push(sql);
+    if (/FROM touches WHERE id = \$1/.test(sql)) return { rows: [{ id: params[0], status: 'pending', contact_id: 7 }] };
+    if (/FROM contacts c JOIN companies co ON co.id = c.company_id WHERE c.id = \$1/.test(sql)) {
+      return { rows: [{ id: 7, name: 'Removed Person', email: 'removed@example.com', keep_warm: false }] };
+    }
+    return { rows: [] };
+  };
+
+  await keepwarm.listQueue();
+  assert.match(seen.pop(), /t\.status = 'pending' AND c\.keep_warm/, 'listQueue filters on keep_warm');
+
+  await assert.rejects(keepwarm.sendTouch(1, { subject: 's', body: 'b' }), /removed from keep warm/);
+  assert.ok(!seen.some((s) => /status = 'sending'/.test(s)), 'a removed person is never claimed for sending');
+
+  console.log('keep warm queue tests passed');
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

@@ -6,7 +6,7 @@ import { Loader2 } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/card';
 import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
-import { GmailButton, CadencePicker, VoiceSamples, saveSettings } from '../../components/keepwarm/pieces';
+import { GmailButton, SenderLine, CadencePicker, VoiceSamples, saveSettings } from '../../components/keepwarm/pieces';
 
 function Toggle({ checked, onChange, label, hint }) {
   return (
@@ -67,6 +67,7 @@ function SettingsPageInner() {
         <CardHeader className="pb-2"><CardTitle className="text-sm">Gmail</CardTitle></CardHeader>
         <CardContent className="space-y-3">
           <GmailButton gmail={s.gmail} configured={s.google_configured} />
+          {s.google_configured && <SenderLine sender={s.sender} />}
           {s.gmail && (
             <Button variant="ghost" size="sm" onClick={disconnect} disabled={busy}>
               {busy && <Loader2 className="animate-spin" />} Disconnect Gmail
@@ -122,6 +123,15 @@ function SettingsPageInner() {
         <CardContent className="space-y-2">
           <p className="text-xs text-muted-foreground">Emails you wrote. Notes are written to match these.</p>
           <VoiceSamples initial={s.settings.voice_samples} onSaved={load} />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader className="pb-2"><CardTitle className="text-sm">Account</CardTitle></CardHeader>
+        <CardContent>
+          <form action="/api/auth/signout" method="post">
+            <Button type="submit" variant="outline">Sign out</Button>
+          </form>
         </CardContent>
       </Card>
     </div>

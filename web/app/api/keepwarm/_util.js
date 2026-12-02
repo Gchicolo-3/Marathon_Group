@@ -10,7 +10,9 @@ export function handler(fn) {
       return out instanceof Response ? out : NextResponse.json(out ?? { ok: true });
     } catch (err) {
       console.error('keepwarm route:', err.message);
-      return NextResponse.json({ error: err.message }, { status: 400 });
+      // code lets the UI react to known cases, e.g. GMAIL_RECONNECT.
+      const code = err.code === 'GMAIL_RECONNECT' ? { code: err.code } : {};
+      return NextResponse.json({ error: err.message, ...code }, { status: 400 });
     }
   };
 }

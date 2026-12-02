@@ -23,14 +23,27 @@ const STATE_COOKIE = 'google_oauth_state';
 let http = (...args) => fetch(...args);
 function setHttp(fn) { http = fn || ((...args) => fetch(...args)); }
 
+// GOOGLE_REDIRECT_URI is optional: without it (or when the request comes in
+// on a different host, e.g. a preview deploy) the callback URL is built from
+// the request's own origin. Google only accepts URIs registered on the OAuth
+// client, so each host used must be added in the Google Cloud console.
 function isConfigured() {
-  return !!(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET &&
-    process.env.GOOGLE_REDIRECT_URI && process.env.TOKEN_ENC_KEY);
+  return !!(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET && process.env.TOKEN_ENC_KEY);
 }
 
 function missingConfig() {
-  return ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_REDIRECT_URI', 'TOKEN_ENC_KEY']
+  return ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'TOKEN_ENC_KEY']
     .filter((k) => !process.env[k]);
+}
+
+function redirectUriFor(origin) {
+  const fixed = (process.env.GOOGLE_REDIRECT_URI || '').trim();
+  if (fixed) {
+    try {
+      if (!origin || new URL(fixed).origin === origin) return fixed;
+    } catch { /* malformed env value: fall through */ }
+  }
+  return `${origin}/api/google/callback`;
 }
 
 /* ------------------------------- OAuth -------------------------------- */
@@ -39,10 +52,10 @@ function newState() {
   return crypto.randomBytes(16).toString('base64url');
 }
 
-function authUrl(state) {
+function authUrl(state, redirectUri) {
   const p = new URLSearchParams({
     client_id: process.env.GOOGLE_CLIENT_ID,
-    redirect_uri: process.env.GOOGLE_REDIRECT_URI,
+    redirect_uri: redirectUri,
     response_type: 'code',
     scope: SCOPES.join(' '),
     access_type: 'offline',
@@ -66,14 +79,31 @@ async function tokenRequest(params) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     // Google's error bodies carry no secrets ("invalid_grant" etc.).
-    throw new Error(`Google token endpoint ${res.status}: ${data.error || 'unknown'} ${data.error_description || ''}`.trim());
+    const err = new Error(`Google token endpoint ${res.status}: ${data.error || 'unknown'} ${data.error_description || ''}`.trim());
+    err.googleError = data.error || null;
+    throw err;
   }
   return data;
 }
 
+// Shown to Mike when the stored Gmail permission no longer works (Google
+// answers invalid_grant: he revoked access, changed his password, or the
+// grant expired). The raw Google text goes to the server log only.
+const RECONNECT_MESSAGE = 'Gmail needs to be reconnected. Go to Settings and tap Reconnect Gmail, then try again.';
+
+function reconnectError() {
+  const err = new Error(RECONNECT_MESSAGE);
+  err.code = 'GMAIL_RECONNECT';
+  return err;
+}
+
+function isReconnectError(err) {
+  return !!err && (err.code === 'GMAIL_RECONNECT' || err.googleError === 'invalid_grant');
+}
+
 // Authorization code -> tokens. Returns { access_token, refresh_token, expires_in, scope }.
-function exchangeCode(code) {
-  return tokenRequest({ code, grant_type: 'authorization_code', redirect_uri: process.env.GOOGLE_REDIRECT_URI });
+function exchangeCode(code, redirectUri) {
+  return tokenRequest({ code, grant_type: 'authorization_code', redirect_uri: redirectUri });
 }
 
 function refreshAccessToken(refreshToken) {
@@ -87,8 +117,10 @@ function refreshAccessToken(refreshToken) {
 // Only one account is kept; connecting a new one replaces the old.
 // authorize(email) runs before anything is stored; throw from it to refuse
 // the account (used by Sign in with Google to enforce the allowlist).
-async function connectWithCode(code, { authorize } = {}) {
-  const tokens = await exchangeCode(code);
+// With keepExisting, a plain sign in by a second allowed person (George
+// testing) does not replace a mailbox that is already connected (Mike's).
+async function connectWithCode(code, { authorize, redirectUri, keepExisting = false } = {}) {
+  const tokens = await exchangeCode(code, redirectUri);
   const granted = (tokens.scope || '').split(/\s+/);
   const missing = SCOPES.filter((s) => !granted.includes(s));
   if (missing.length) {
@@ -103,6 +135,12 @@ async function connectWithCode(code, { authorize } = {}) {
   if (!email) throw new Error('Could not read the mailbox address');
   if (authorize) await authorize(email);
 
+  if (typeof keepExisting === 'function' ? keepExisting(email) : keepExisting) {
+    const cur = await db.query(`SELECT email FROM gmail_accounts ORDER BY connected_at DESC LIMIT 1`);
+    const current = cur.rows[0]?.email;
+    if (current && current !== email) return { email, connected: false, keptEmail: current };
+  }
+
   const expiresAt = new Date(Date.now() + (Number(tokens.expires_in) || 3600) * 1000);
   await db.query(`DELETE FROM gmail_accounts WHERE email <> $1`, [email]);
   await db.query(
@@ -115,7 +153,7 @@ async function connectWithCode(code, { authorize } = {}) {
            connected_at = now()`,
     [email, encrypt(tokens.refresh_token), encrypt(tokens.access_token), expiresAt]
   );
-  return { email };
+  return { email, connected: true };
 }
 
 // Public shape for the UI. Never includes tokens. Returns null when the
@@ -157,7 +195,16 @@ async function getAccount() {
     new Date(row.expires_at).getTime() - Date.now() > 60 * 1000;
   if (fresh) return { email: row.email, accessToken: decrypt(row.access_token_enc) };
 
-  const t = await refreshAccessToken(decrypt(row.refresh_token_enc));
+  let t;
+  try {
+    t = await refreshAccessToken(decrypt(row.refresh_token_enc));
+  } catch (err) {
+    if (isReconnectError(err)) {
+      console.error('gmail refresh refused by Google:', err.message);
+      throw reconnectError();
+    }
+    throw err;
+  }
   const expiresAt = new Date(Date.now() + (Number(t.expires_in) || 3600) * 1000);
   await db.query(
     `UPDATE gmail_accounts SET access_token_enc = $2, expires_at = $3 WHERE id = $1`,
@@ -301,7 +348,7 @@ function replyMessagesInThread(thread, { ownEmail, seen = new Set(), afterMs = 0
 }
 
 module.exports = {
-  SCOPES, STATE_COOKIE, isConfigured, missingConfig, setHttp,
+  SCOPES, STATE_COOKIE, RECONNECT_MESSAGE, isReconnectError, isConfigured, missingConfig, redirectUriFor, setHttp,
   newState, authUrl, exchangeCode, refreshAccessToken,
   connectWithCode, getStatus, isConnected, disconnect, getAccount,
   buildMime, sendMail, getThread,

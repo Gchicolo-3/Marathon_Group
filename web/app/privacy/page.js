@@ -36,7 +36,14 @@ export default function PrivacyPage() {
         Disconnecting deletes the stored tokens. To have all of your data deleted, ask us and we will remove it.
       </p>
       <h2 className="pt-2 text-base font-semibold text-foreground">Contact</h2>
-      <p>Chicolo Consultative CoLab, Hillsdale, NJ. Reach out through the contact listed on the Google sign in screen.</p>
+      {/* TODO(George): replace this placeholder with the real privacy contact
+          (an email address you monitor) before publishing or submitting the
+          Google consent screen for verification. Not filled in on purpose:
+          no contact address has been confirmed. */}
+      <p>
+        Chicolo Consultative CoLab, Hillsdale, NJ. Privacy questions and deletion requests:{' '}
+        <span className="rounded bg-amber-500/15 px-1 font-semibold text-amber-300">[PLACEHOLDER: privacy contact email, to be added by George]</span>
+      </p>
     </article>
   );
 }
