@@ -34,3 +34,14 @@ New database migration `008-touch-sources` is additive (adds `draft_source` and 
 3. **Set `SESSION_SECRET`** in Vercel to its own random value (run `openssl rand -hex 32` yourself). Everyone signs in once more.
 4. **Clean up unused env vars** on the Marathon Vercel project: `DASHBOARD_PASSWORD`, `EXPLORIUM_API_KEY`, `PERPLEXITY_API_KEY` appear unused by the keep-warm product, but Phase B code still references `EXPLORIUM_API_KEY` and `PERPLEXITY_API_KEY`, so only remove them if Phase B stays off for good.
 5. After merging PR #14 and this one, run the new migration (it runs automatically on first use) and check the Vercel preview is green.
+
+## Should-fix pass (2026-12-03)
+
+- Header avatar shows the signed-in user's initials, clock uses the browser's own timezone.
+- Favicon (app/icon.svg, allowed through middleware so the login page has it too).
+- Note box grows to fit its text (fixes the cut-off sign-off on phones).
+- First real Send asks to send a test to yourself first (Skip is one tap). Setting `test_sent` remembers it.
+- Failure alerts: lib/alerts.js, off unless JOB_ALERTS=1 + RESEND_API_KEY + ALERT_EMAIL_TO.
+- migrate-001 no longer fails on a fresh database (creates agent_runs, skips legacy copy when there is no legacy table). Migrations 001-006 ran clean on an empty DB.
+- Setup page: progress bar, "still to do" line, heads-up about the test note.
+- Tests: `npm test` now includes scripts/test-alerts.js.

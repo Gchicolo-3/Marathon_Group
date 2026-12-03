@@ -5,6 +5,7 @@ import { classifyReply, recordReply } from '../../../../lib/replies';
 import { isConnected, getThread, replyMessagesInThread } from '../../../../lib/google';
 import { checkTouchReplies } from '../../../../lib/keepwarm';
 import { ensureSchema } from '../../../../lib/schema';
+import { alertOwner } from '../../../../lib/alerts';
 import { replyDetectionEnabled, REPLY_DETECTION_OFF } from '../../../../lib/flags';
 
 export const maxDuration = 300;
@@ -67,9 +68,11 @@ export async function GET(request) {
         errors: summary.errors.length ? summary.errors.join('; ') : null,
       }).catch(() => {});
     }
+    if (summary.errors.length) await alertOwner('reply check', `${summary.errors.length} problem(s). First: ${summary.errors[0]}`);
     return NextResponse.json(summary);
   } catch (err) {
     console.error('Reply cron failed:', err.message);
+    await alertOwner('reply check', err.message);
     await logAgentRun({ run_type: 'reply_check', errors: err.message }).catch(() => {});
     return NextResponse.json({ error: err.message, ...summary }, { status: 500 });
   }

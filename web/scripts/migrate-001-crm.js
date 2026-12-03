@@ -40,6 +40,18 @@ async function columnExists(table, column) {
 }
 
 async function createSchema() {
+  // The run log is created here when missing so later migrations (003, 004)
+  // and the /runs page also work on a fresh database. On the original
+  // database it already exists and this does nothing.
+  await db.query(`CREATE TABLE IF NOT EXISTS agent_runs (
+    id SERIAL PRIMARY KEY,
+    run_type TEXT NOT NULL,
+    prospects_found INTEGER NOT NULL DEFAULT 0,
+    drafts_created INTEGER NOT NULL DEFAULT 0,
+    errors TEXT,
+    created_at TIMESTAMP NOT NULL DEFAULT now()
+  )`);
+
   await db.query(`DO $$ BEGIN
     CREATE TYPE deal_stage AS ENUM ('new','qualified','contacted','replied','meeting_set','won','lost');
   EXCEPTION WHEN duplicate_object THEN NULL; END $$`);
@@ -118,6 +130,13 @@ async function migrateData() {
     return;
   }
 
+  // A brand new database has no legacy `prospects` table (it only exists on the
+  // original production database). Nothing to copy then: the new tables are
+  // created and left empty, and the migration finishes cleanly.
+  if (!(await tableExists('prospects'))) {
+    console.log('No legacy prospects table found (fresh database). Nothing to migrate.');
+    return;
+  }
   const prospects = (await db.query(`SELECT * FROM prospects ORDER BY id`)).rows;
   const legacyDrafts = (await tableExists('legacy_email_drafts'))
     ? (await db.query(`SELECT * FROM legacy_email_drafts ORDER BY id`)).rows
@@ -181,15 +200,21 @@ async function migrateData() {
 }
 
 async function verify() {
-  const counts = await db.query(
-    `SELECT (SELECT count(*) FROM prospects)::int AS legacy_prospects,
-            (SELECT count(*) FROM companies)::int AS companies,
-            (SELECT count(*) FROM contacts)::int AS contacts,
-            (SELECT count(*) FROM deals)::int AS deals,
-            (SELECT count(*) FROM email_drafts)::int AS email_drafts,
-            (SELECT count(*) FROM legacy_email_drafts)::int AS legacy_email_drafts,
-            (SELECT count(*) FROM activities)::int AS activities`
-  );
+  // Count only the tables that exist, so this also works on a fresh database
+  // that never had the legacy prospects or legacy_email_drafts tables.
+  const parts = [];
+  for (const [label, table] of [
+    ['legacy_prospects', 'prospects'],
+    ['companies', 'companies'],
+    ['contacts', 'contacts'],
+    ['deals', 'deals'],
+    ['email_drafts', 'email_drafts'],
+    ['legacy_email_drafts', 'legacy_email_drafts'],
+    ['activities', 'activities'],
+  ]) {
+    if (await tableExists(table)) parts.push(`(SELECT count(*) FROM ${table})::int AS ${label}`);
+  }
+  const counts = await db.query(`SELECT ${parts.join(', ')}`);
   console.log('\n=== Post-migration counts ===');
   console.log(counts.rows[0]);
 

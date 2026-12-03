@@ -17,9 +17,10 @@
     "deals:rescore": "node scripts/rescore-deals.js",
     "probe:vibe": "node scripts/probe-vibe.js",
     "migrate:gmail": "node scripts/migrate-006-gmail.js",
-    "test": "node --test scripts/test-gmail.js scripts/test-sanitize.js scripts/test-drafts.js && node scripts/test-keepwarm.js && node scripts/test-auth.mjs",
+    "test": "node --test scripts/test-gmail.js scripts/test-sanitize.js scripts/test-drafts.js scripts/test-alerts.js && node scripts/test-keepwarm.js && node scripts/test-auth.mjs",
     "test:sanitize": "node --test scripts/test-sanitize.js",
     "test:drafts": "node --test scripts/test-drafts.js",
+    "test:alerts": "node --test scripts/test-alerts.js",
     "test:gmail": "node --test scripts/test-gmail.js",
     "test:keepwarm": "node scripts/test-keepwarm.js",
     "test:auth": "node scripts/test-auth.mjs"
