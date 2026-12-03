@@ -17,6 +17,9 @@ const DEFAULT_SETTINGS = {
   sign_off: 'Mike',
   setup_done: false,
   digest: true,
+  // True once Mike has sent himself a test note (or sent a real one). Until
+  // then the first real Send is held behind a "send me a test first" step.
+  test_sent: false,
 };
 const CADENCE_CHOICES = [30, 60, 90, 180, 365];
 const NO_COMPANY = 'Personal network';
@@ -42,7 +45,7 @@ async function saveSettings(patch) {
     if (key === 'weekly_max') v = Math.max(1, Math.min(50, Number(value) || DEFAULT_SETTINGS.weekly_max));
     if (key === 'voice_samples') v = (Array.isArray(value) ? value : []).map((s) => String(s).trim()).filter(Boolean).slice(0, 5);
     if (key === 'sign_off') v = String(value || '').trim().slice(0, 200) || DEFAULT_SETTINGS.sign_off;
-    if (['paused', 'setup_done', 'digest'].includes(key)) v = !!value;
+    if (['paused', 'setup_done', 'digest', 'test_sent'].includes(key)) v = !!value;
     await db.query(
       `INSERT INTO app_settings (key, value, updated_at) VALUES ($1, $2::jsonb, now())
        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
@@ -476,6 +479,8 @@ async function sendTouch(id, { subject, body } = {}) {
       `UPDATE contacts SET last_touch_at = now(), next_touch_at = now() + ($2 || ' days')::interval WHERE id = $1`,
       [t.contact_id, String(cadence)]
     );
+    // A real note is out, so the one time "send me a test first" step is over.
+    await saveSettings({ test_sent: true }).catch(() => {});
     return { ok: true, from: sent.from, to: contact.email };
   } catch (err) {
     await db.query(`UPDATE touches SET status = 'pending' WHERE id = $1 AND status = 'sending'`, [id]).catch(() => {});
@@ -505,6 +510,26 @@ async function recordTouchReply(touchId, { snippet = null, source = 'manual' } =
 }
 
 // "Replied" tick on a sent note (This Week, Recently sent).
+// "Send me a test first": emails the note as it is on screen to Mike's own
+// connected Gmail address, so he can see how it lands before it goes to a
+// real person. Nothing about the touch changes (it stays pending), no
+// cadence moves, and the subject says it is a test.
+async function sendTestTouch(id, { subject, body } = {}) {
+  const google = require('./google');
+  const t = await getTouch(id);
+  if (!t || t.status !== 'pending') throw new Error('That note is no longer waiting');
+  const status = await google.getStatus().catch(() => null);
+  if (!status?.connected || !status.email) throw new Error('Gmail is not connected. Connect it in Settings.');
+  const to = cleanEmail(status.email);
+  if (!to) throw new Error('Could not find your own address to send the test to.');
+  const finalSubject = '[Test, only you got this] ' + (oneLine(subject ?? t.subject ?? '').slice(0, 180) || 'hello');
+  const finalBody = String(body ?? t.body ?? '').trim();
+  if (!finalBody) throw new Error('The note is empty');
+  await google.sendMail({ to, toName: '', subject: finalSubject, body: finalBody });
+  await saveSettings({ test_sent: true });
+  return { ok: true, to };
+}
+
 async function markTouchReplied(id) {
   const t = await getTouch(id);
   if (!t || t.status !== 'sent') throw new Error('Only a sent note can be marked as replied');
@@ -617,7 +642,7 @@ module.exports = {
   mapHeaders, normalizeRow, spreadOffsetDays, cleanNote, bannedIn,
   importContacts, listPeople, updatePerson,
   draftNote, templateNote, draftOrTemplate, aiConfigured, setClient,
-  createWeeklyTouches, listQueue, recentSent, redraftTouch, skipTouch, sendTouch,
+  createWeeklyTouches, listQueue, recentSent, redraftTouch, skipTouch, sendTouch, sendTestTouch,
   recordTouchReply, markTouchReplied, markPersonReplied,
   checkTouchReplies, sendWeeklyDigest, setupStatus,
 };

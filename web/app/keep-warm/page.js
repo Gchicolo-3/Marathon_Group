@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { Send, RotateCcw, SkipForward, Loader2, Sparkles, MessageCircleReply, CheckCircle2, ArrowRight, Check } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/card';
@@ -13,7 +13,25 @@ function fmt(d) {
   return d ? new Date(d).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
 }
 
-function NoteCard({ note, gmail, onGone, onUpdated }) {
+// A note box that grows to fit its text, so the sign off is never cut off on a
+// narrow phone screen (a fixed number of rows hid the last lines there).
+function AutoTextarea({ value, onChange, minRows = 6, ...rest }) {
+  const ref = useRef(null);
+  const fit = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = el.scrollHeight + 2 + 'px';
+  }, []);
+  useLayoutEffect(fit, [value, fit]);
+  useEffect(() => {
+    window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  }, [fit]);
+  return <Textarea ref={ref} value={value} onChange={onChange} rows={minRows} {...rest} />;
+}
+
+function NoteCard({ note, gmail, needsTest, onGone, onUpdated, onTested }) {
   const [subject, setSubject] = useState(note.subject || '');
   const [body, setBody] = useState(note.body || '');
   const [source, setSource] = useState(note.draft_source || null);
@@ -22,6 +40,11 @@ function NoteCard({ note, gmail, onGone, onUpdated }) {
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [reconnect, setReconnect] = useState(false);
+  // "Send me a test first": the very first real Send is held until a test note
+  // has gone to Mike's own address (or he chooses to skip it for this note).
+  const [askTest, setAskTest] = useState(false);
+  const [testedTo, setTestedTo] = useState('');
+  const mustTest = needsTest && !testedTo;
 
   async function act(action, extra = {}) {
     setBusy(action);
@@ -38,7 +61,11 @@ function NoteCard({ note, gmail, onGone, onUpdated }) {
         if (data.code === 'GMAIL_RECONNECT') setReconnect(true);
         throw new Error(data.error || 'Something went wrong');
       }
-      if (action === 'redo') {
+      if (action === 'test') {
+        setTestedTo(data.to);
+        setAskTest(false);
+        onTested?.();
+      } else if (action === 'redo') {
         setSubject(data.subject);
         setBody(data.body);
         setInstructions('');
@@ -74,7 +101,7 @@ function NoteCard({ note, gmail, onGone, onUpdated }) {
         {note.relationship_note && <p className="text-xs text-muted-foreground">Your note: {note.relationship_note}</p>}
         <p className="text-xs text-muted-foreground">To {note.email}</p>
         <Input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="Subject" />
-        <Textarea value={body} onChange={(e) => setBody(e.target.value)} rows={6} className="text-[15px] leading-relaxed" />
+        <AutoTextarea value={body} onChange={(e) => setBody(e.target.value)} minRows={6} className="text-[15px] leading-relaxed" />
 
         {showRedo && (
           <div className="flex gap-2">
@@ -91,7 +118,7 @@ function NoteCard({ note, gmail, onGone, onUpdated }) {
         )}
 
         <div className="flex flex-wrap gap-2">
-          <Button variant="success" className="h-11 flex-1 text-[15px]" onClick={() => act('send', { subject, body })} disabled={!!busy || !gmail}>
+          <Button variant="success" className="h-11 flex-1 text-[15px]" onClick={() => (mustTest ? setAskTest(true) : act('send', { subject, body }))} disabled={!!busy || !gmail}>
             {busy === 'send' ? <Loader2 className="animate-spin" /> : <Send />} Send
           </Button>
           <Button variant="outline" className="h-11" onClick={() => setShowRedo(!showRedo)} disabled={!!busy}>
@@ -102,6 +129,24 @@ function NoteCard({ note, gmail, onGone, onUpdated }) {
           </Button>
         </div>
         {!gmail && <p className="text-xs text-amber-400">Connect Gmail in Settings to send.</p>}
+        {askTest && (
+          <div className="space-y-2 rounded-md border border-sky-500/30 bg-sky-500/10 p-3">
+            <p className="text-sm">
+              Before your first note goes to {note.name}, send it to yourself so you can see how it lands in an inbox.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" onClick={() => act('test', { subject, body })} disabled={!!busy}>
+                {busy === 'test' ? <Loader2 className="animate-spin" /> : <Send />} Send a test to me
+              </Button>
+              <Button variant="ghost" onClick={() => act('send', { subject, body })} disabled={!!busy}>
+                Skip the test, send to {note.name.split(' ')[0]}
+              </Button>
+            </div>
+          </div>
+        )}
+        {testedTo && !askTest && (
+          <p className="text-sm text-emerald-300">Test sent to {testedTo}. Check your inbox, edit anything you want here, then tap Send when you are happy.</p>
+        )}
         {error && !reconnect && <p className="text-sm text-red-400">{error}</p>}
         {reconnect && (
           <p className="text-sm text-amber-300">
@@ -246,7 +291,7 @@ export default function KeepWarmPage() {
         <div className="space-y-4">
           <p className="text-sm font-medium">{data.queue.length} waiting</p>
           {data.queue.map((n) => (
-            <NoteCard key={n.id} note={n} gmail={!!setup.gmail} onGone={gone} />
+            <NoteCard key={n.id} note={n} gmail={!!setup.gmail} needsTest={!setup.settings?.test_sent} onGone={gone} onTested={load} />
           ))}
         </div>
       )}

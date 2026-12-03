@@ -64,6 +64,9 @@ function StartPageInner() {
 
   const flag = params.get('gmail');
   const canFinish = s.gmail && s.people > 0;
+  // Plain list of what is still missing, so the disabled button is never a mystery.
+  const missing = [!s.gmail && 'connect your Gmail', !(s.people > 0) && 'bring in your people'].filter(Boolean);
+  const doneCount = 2 - missing.length;
   return (
     <div className="mx-auto max-w-2xl space-y-4">
       <div>
@@ -71,6 +74,16 @@ function StartPageInner() {
         <p className="text-sm text-muted-foreground">
           About five minutes. When you&apos;re done, every Sunday you get a short list of people to say hi to, with the notes already written in your voice.
         </p>
+      </div>
+
+      <div className="space-y-1" role="status" aria-live="polite">
+        <div className="flex items-center justify-between text-xs text-muted-foreground">
+          <span>{doneCount} of 2 required steps done</span>
+          <span>Steps 3 and 4 are quick</span>
+        </div>
+        <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+          <div className="h-full rounded-full bg-emerald-400 transition-all" style={{ width: `${doneCount * 50}%` }} />
+        </div>
       </div>
 
       {flag === 'connected' && <p className="text-sm text-emerald-400">Gmail connected. Nice.</p>}
@@ -103,7 +116,14 @@ function StartPageInner() {
       <Button className="h-12 w-full text-[15px]" onClick={finish} disabled={!canFinish || !!finishing}>
         {finishing ? <Loader2 className="animate-spin" /> : <Sparkles />} {finishing || 'Finish and write my first notes'}
       </Button>
-      {!canFinish && <p className="text-center text-xs text-muted-foreground">Finish steps 1 and 2 to continue.</p>}
+      {!canFinish && (
+        <p className="text-center text-xs text-amber-300">
+          Almost there. Still to do: {missing.join(' and ')}.
+        </p>
+      )}
+      <p className="text-center text-xs text-muted-foreground">
+        The first time you tap Send, we will ask you to send the note to yourself first so you can see how it looks.
+      </p>
       {error && <p className="text-center text-sm text-red-400">{error}</p>}
     </div>
   );
