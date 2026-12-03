@@ -1,4 +1,5 @@
 import { Card, CardContent, CardHeader, CardTitle } from './ui/card';
+import { SupportLink } from './support-link';
 
 function GoogleMark() {
   return (
@@ -11,7 +12,7 @@ function GoogleMark() {
   );
 }
 
-export function LoginForm({ googleReady, initialError }) {
+export function LoginForm({ googleReady, initialError, replyDetection = false }) {
   return (
     <div className="mx-auto mt-16 max-w-sm px-2 sm:mt-24">
       <Card>
@@ -29,7 +30,9 @@ export function LoginForm({ googleReady, initialError }) {
                 <GoogleMark /> Sign in with Google
               </a>
               <p className="text-center text-xs text-muted-foreground">
-                Use the Gmail you send from. Google will ask to let this app send email for you and read replies to the notes it sends. Nothing goes out until you tap Send.
+                {replyDetection
+                  ? 'Use the Gmail you send from. Google will ask to let this app send email for you and read replies to the notes it sends. Nothing goes out until you tap Send.'
+                  : 'Use the Gmail you send from. Google will ask to let this app send email for you. It does not read your inbox. Nothing goes out until you tap Send.'}
               </p>
             </>
           ) : (
@@ -40,7 +43,7 @@ export function LoginForm({ googleReady, initialError }) {
         </CardContent>
       </Card>
       <p className="mt-4 text-center text-xs text-muted-foreground">
-        <a href="/privacy" className="hover:underline">Privacy</a> · <a href="/terms" className="hover:underline">Terms</a>
+        <a href="/privacy" className="hover:underline">Privacy</a> · <a href="/terms" className="hover:underline">Terms</a> · <SupportLink label="Help" />
       </p>
     </div>
   );

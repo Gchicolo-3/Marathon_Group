@@ -7,6 +7,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/ca
 import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
 import { GmailButton, SenderLine, CadencePicker, VoiceSamples, saveSettings } from '../../components/keepwarm/pieces';
+import { SupportLink } from '../../components/support-link';
 
 function Toggle({ checked, onChange, label, hint }) {
   return (
@@ -62,12 +63,23 @@ function SettingsPageInner() {
       <h1 className="text-xl font-semibold">Settings</h1>
       {params.get('gmail') === 'error' && <p className="text-sm text-red-400">{params.get('detail')}</p>}
       {msg && <p className="text-sm text-emerald-400">{msg}</p>}
+      {s.warnings?.session_secret_missing && (
+        <p className="rounded-md border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-300">
+          Setup note for George: SESSION_SECRET is not set in Vercel, so sign in cookies are signed with the Gmail
+          token key instead. Set SESSION_SECRET to its own random value and redeploy. Everyone signs in again once after.
+        </p>
+      )}
 
       <Card>
         <CardHeader className="pb-2"><CardTitle className="text-sm">Gmail</CardTitle></CardHeader>
         <CardContent className="space-y-3">
           <GmailButton gmail={s.gmail} configured={s.google_configured} />
           {s.google_configured && <SenderLine sender={s.sender} />}
+          {s.google_configured && !s.reply_detection && (
+            <p className="text-xs text-muted-foreground">
+              This app can send from your Gmail but does not read it. When someone writes back, tap Replied on the note under Recently sent (or They replied on the People page).
+            </p>
+          )}
           {s.gmail && (
             <Button variant="ghost" size="sm" onClick={disconnect} disabled={busy}>
               {busy && <Loader2 className="animate-spin" />} Disconnect Gmail
@@ -128,10 +140,14 @@ function SettingsPageInner() {
 
       <Card>
         <CardHeader className="pb-2"><CardTitle className="text-sm">Account</CardTitle></CardHeader>
-        <CardContent>
+        <CardContent className="space-y-3">
           <form action="/api/auth/signout" method="post">
             <Button type="submit" variant="outline">Sign out</Button>
           </form>
+          <p className="text-xs text-muted-foreground">
+            Questions, or want your data deleted? <SupportLink label="Contact support" className="underline underline-offset-4 hover:text-foreground" />
+            {' '}· <a href="/privacy" className="underline underline-offset-4 hover:text-foreground">Privacy</a>
+          </p>
         </CardContent>
       </Card>
     </div>

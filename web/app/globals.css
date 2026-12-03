@@ -25,6 +25,9 @@
     --input: 222 26% 20%;
     --ring: 223 80% 55%;
     --radius: 0.65rem;
+    /* Self hosted IBM Plex, loaded in app/layout.js. */
+    --font-sans: 'IBM Plex Sans';
+    --font-mono: 'IBM Plex Mono';
   }
 
   * {

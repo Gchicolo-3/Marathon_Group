@@ -9,11 +9,24 @@
 const crypto = require('crypto');
 const db = require('./db');
 const { encrypt, decrypt } = require('./token-crypto');
+const { cleanEmail, isValidEmail, hasHeaderBreak } = require('./sanitize');
+const { replyDetectionEnabled } = require('./flags');
 
-const SCOPES = [
-  'https://www.googleapis.com/auth/gmail.send',
-  'https://www.googleapis.com/auth/gmail.readonly',
-];
+const SEND_SCOPE = 'https://www.googleapis.com/auth/gmail.send';
+const READ_SCOPE = 'https://www.googleapis.com/auth/gmail.readonly';
+// Scopes with reply detection ON (GMAIL_REPLY_DETECTION=1): exactly what the
+// app asked for before the flag existed.
+const SCOPES = [SEND_SCOPE, READ_SCOPE];
+// Scopes with reply detection OFF (the default): send only, plus the
+// non-sensitive openid + email scopes so we can learn the mailbox address
+// (Gmail's /profile call needs a read scope).
+const SEND_ONLY_SCOPES = ['openid', 'email', SEND_SCOPE];
+const USERINFO_URL = 'https://openidconnect.googleapis.com/v1/userinfo';
+
+function scopesFor(env = process.env) {
+  return replyDetectionEnabled(env) ? [...SCOPES] : [...SEND_ONLY_SCOPES];
+}
+
 const AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const GMAIL = 'https://gmail.googleapis.com/gmail/v1/users/me';
@@ -57,7 +70,7 @@ function authUrl(state, redirectUri) {
     client_id: process.env.GOOGLE_CLIENT_ID,
     redirect_uri: redirectUri,
     response_type: 'code',
-    scope: SCOPES.join(' '),
+    scope: scopesFor().join(' '),
     access_type: 'offline',
     prompt: 'select_account consent',
     include_granted_scopes: 'false',
@@ -112,6 +125,25 @@ function refreshAccessToken(refreshToken) {
 
 /* ------------------------------ accounts ------------------------------ */
 
+// Mailbox address via Gmail (needs gmail.readonly). Used when reply
+// detection is on, same as before the flag existed.
+async function profileEmail(accessToken) {
+  const profile = await gmailFetch(accessToken, '/profile');
+  return (profile.emailAddress || '').toLowerCase();
+}
+
+// Mailbox address via OpenID Connect userinfo (needs openid + email). Used
+// when reply detection is off and the app holds no Gmail read scope.
+async function userinfoEmail(accessToken) {
+  const res = await http(USERINFO_URL, { headers: { Authorization: `Bearer ${accessToken}` } });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(`Google userinfo ${res.status}: ${data.error || 'unknown'}`);
+  if (data.email_verified === false || data.email_verified === 'false') {
+    throw new Error('Google says this email address is not verified');
+  }
+  return String(data.email || '').toLowerCase();
+}
+
 // Completes a connection: exchanges the code, checks the scopes Google
 // actually granted, looks up the mailbox address, and stores the tokens.
 // Only one account is kept; connecting a new one replaces the old.
@@ -122,16 +154,20 @@ function refreshAccessToken(refreshToken) {
 async function connectWithCode(code, { authorize, redirectUri, keepExisting = false } = {}) {
   const tokens = await exchangeCode(code, redirectUri);
   const granted = (tokens.scope || '').split(/\s+/);
-  const missing = SCOPES.filter((s) => !granted.includes(s));
+  const reading = replyDetectionEnabled();
+  // Only the Gmail scopes are checked here. Google reports "email" back as
+  // .../userinfo.email; the userinfo lookup below fails if it is missing.
+  const missing = scopesFor().filter((s) => s.includes('/auth/gmail.') && !granted.includes(s));
   if (missing.length) {
-    throw new Error('Google did not grant the Gmail send and read permissions. Click Connect again and tick both boxes.');
+    throw new Error(reading
+      ? 'Google did not grant the Gmail send and read permissions. Click Connect again and tick both boxes.'
+      : 'Google did not grant the Gmail send permission. Click Connect again and tick the box to send email.');
   }
   if (!tokens.refresh_token) {
     throw new Error('Google did not return a refresh token. Remove the app at myaccount.google.com/permissions and connect again.');
   }
 
-  const profile = await gmailFetch(tokens.access_token, '/profile');
-  const email = (profile.emailAddress || '').toLowerCase();
+  const email = reading ? await profileEmail(tokens.access_token) : await userinfoEmail(tokens.access_token);
   if (!email) throw new Error('Could not read the mailbox address');
   if (authorize) await authorize(email);
 
@@ -163,9 +199,10 @@ async function getStatus() {
   try {
     const r = await db.query(`SELECT email, connected_at FROM gmail_accounts ORDER BY connected_at DESC LIMIT 1`);
     const row = r.rows[0];
+    const reply_detection = replyDetectionEnabled();
     return row
-      ? { connected: true, configured: true, email: row.email, connected_at: row.connected_at }
-      : { connected: false, configured: true };
+      ? { connected: true, configured: true, email: row.email, connected_at: row.connected_at, reply_detection }
+      : { connected: false, configured: true, reply_detection };
   } catch (err) {
     console.error('gmail status:', err.message);
     return { connected: false, configured: true, error: 'Run migration 006 first' };
@@ -235,16 +272,42 @@ function encodeHeaderWord(s) {
   return /^[\x20-\x7e]*$/.test(s) ? s : `=?UTF-8?B?${Buffer.from(s, 'utf8').toString('base64')}?=`;
 }
 
+// Display names: plain letters, digits, spaces, dots, apostrophes and
+// hyphens go as is. Anything else (commas, angle brackets, quotes, "@",
+// non-ASCII) is RFC 2047 encoded so it can never read as a second address.
+function encodeDisplayName(s) {
+  const v = String(s);
+  return /^[A-Za-z0-9 .'-]*$/.test(v) ? v : `=?UTF-8?B?${Buffer.from(v, 'utf8').toString('base64')}?=`;
+}
+
 function newMessageId(fromEmail) {
   const domain = (fromEmail.split('@')[1] || 'marathon.local').toLowerCase();
   return `<${crypto.randomUUID()}@${domain}>`;
 }
 
+// Thrown when a header value could break out of its line (header injection).
+function unsafeHeaderError(field) {
+  const err = new Error(`Not sent: the ${field} contains a line break or an invalid address.`);
+  err.code = 'UNSAFE_HEADER';
+  return err;
+}
+
 // RFC 2822 message, text/plain. Returns { raw (base64url), messageId }.
+// Defense in depth: refuses (throws) when any header value has CR or LF,
+// or when To / From is not exactly one plain address. Callers should have
+// cleaned these already; this is the last check before Gmail.
 function buildMime({ from, fromName, to, toName, subject, body, inReplyTo, references, messageId }) {
+  const headerValues = { recipient: to, 'recipient name': toName, sender: from, 'sender name': fromName, subject, 'reply id': inReplyTo, references, 'message id': messageId };
+  for (const [field, v] of Object.entries(headerValues)) {
+    if (v != null && hasHeaderBreak(v)) throw unsafeHeaderError(field);
+  }
+  if (!isValidEmail(to)) throw unsafeHeaderError('recipient');
+  if (!isValidEmail(from)) throw unsafeHeaderError('sender');
+  to = cleanEmail(to);
+  from = cleanEmail(from);
   const id = messageId || newMessageId(from);
-  const fromHeader = fromName ? `${encodeHeaderWord(fromName)} <${from}>` : from;
-  const toHeader = toName ? `${encodeHeaderWord(toName)} <${to}>` : to;
+  const fromHeader = fromName ? `${encodeDisplayName(fromName)} <${from}>` : from;
+  const toHeader = toName ? `${encodeDisplayName(toName)} <${to}>` : to;
   const lines = [
     `From: ${fromHeader}`,
     `To: ${toHeader}`,
@@ -273,6 +336,9 @@ async function sendMail({ to, toName, subject, body, inReplyTo, references, thre
 }
 
 async function getThread(threadId) {
+  // Reading threads needs gmail.readonly, which is only requested when
+  // reply detection is on.
+  if (!replyDetectionEnabled()) throw new Error('Gmail reply detection is off (GMAIL_REPLY_DETECTION)');
   const { email, accessToken } = await getAccount();
   const thread = await gmailFetch(accessToken, `/threads/${encodeURIComponent(threadId)}?format=full`);
   return { thread, ownEmail: email };
@@ -348,7 +414,7 @@ function replyMessagesInThread(thread, { ownEmail, seen = new Set(), afterMs = 0
 }
 
 module.exports = {
-  SCOPES, STATE_COOKIE, RECONNECT_MESSAGE, isReconnectError, isConfigured, missingConfig, redirectUriFor, setHttp,
+  SCOPES, SEND_ONLY_SCOPES, scopesFor, STATE_COOKIE, RECONNECT_MESSAGE, isReconnectError, isConfigured, missingConfig, redirectUriFor, setHttp,
   newState, authUrl, exchangeCode, refreshAccessToken,
   connectWithCode, getStatus, isConnected, disconnect, getAccount,
   buildMime, sendMail, getThread,

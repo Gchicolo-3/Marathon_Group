@@ -57,7 +57,8 @@ export function GmailConnect() {
         <CardTitle className="text-base">Gmail</CardTitle>
         <p className="text-xs text-muted-foreground">
           Connect the Gmail account the outreach should come from. Approve then sends the email
-          from that address and replies are read automatically every 15 minutes on weekdays.
+          from that address
+          {status?.reply_detection ? ' and replies are read automatically on a schedule.' : '. Replies are not read automatically (GMAIL_REPLY_DETECTION is off).'}
         </p>
       </CardHeader>
       <CardContent className="space-y-3">

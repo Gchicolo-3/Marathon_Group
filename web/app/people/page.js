@@ -19,7 +19,7 @@ function fmt(d) {
   return d ? new Date(d).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '';
 }
 
-function PersonRow({ p, defaultCadence, onChanged }) {
+function PersonRow({ p, defaultCadence, manualReplies, onChanged }) {
   const [open, setOpen] = useState(false);
   const [email, setEmail] = useState(p.email || '');
   const [note, setNote] = useState(p.relationship_note || '');
@@ -103,6 +103,11 @@ function PersonRow({ p, defaultCadence, onChanged }) {
             <Button size="sm" variant="outline" onClick={() => save({ touch_now: true }, 'now')} disabled={!!busy || !p.email || p.has_pending}>
               Note this week
             </Button>
+            {manualReplies && p.has_unreplied_sent && (
+              <Button size="sm" variant="outline" onClick={() => save({ replied: true }, 'replied')} disabled={!!busy} title="They wrote back to your last note. Their next note moves out a full cycle from today.">
+                {busy === 'replied' ? <Loader2 className="animate-spin" /> : <MessageCircleReply />} They replied
+              </Button>
+            )}
             <Button size="sm" variant="ghost" onClick={() => save({ keep_warm: false }, 'remove')} disabled={!!busy}>
               Remove from list
             </Button>
@@ -121,14 +126,17 @@ export default function PeoplePage() {
   const [q, setQ] = useState('');
   const [filter, setFilter] = useState('all');
   const [showImport, setShowImport] = useState(false);
+  const [replyDetection, setReplyDetection] = useState(false);
 
   async function load() {
-    const [p, s] = await Promise.all([
+    const [p, s, setup] = await Promise.all([
       fetch('/api/keepwarm/people').then((r) => r.json()),
       fetch('/api/keepwarm/settings').then((r) => r.json()),
+      fetch('/api/keepwarm/setup').then((r) => r.json()).catch(() => ({})),
     ]);
     setPeople(Array.isArray(p) ? p : []);
     if (s.default_cadence_days) setDefaultCadence(s.default_cadence_days);
+    setReplyDetection(!!setup.reply_detection);
   }
   useEffect(() => { load(); }, []);
 
@@ -177,7 +185,7 @@ export default function PeoplePage() {
           {shown.length === 0 ? (
             <p className="py-6 text-center text-sm text-muted-foreground">{people.length ? 'Nobody matches.' : 'No one yet. Tap Import more to bring in your Excel file.'}</p>
           ) : (
-            shown.map((p) => <PersonRow key={p.id} p={p} defaultCadence={defaultCadence} onChanged={load} />)
+            shown.map((p) => <PersonRow key={p.id} p={p} defaultCadence={defaultCadence} manualReplies={!replyDetection} onChanged={load} />)
           )}
         </CardContent>
       </Card>

@@ -54,7 +54,7 @@ export function Importer({ onDone }) {
 
   async function run() {
     const rows = tabs.filter((t) => t.include).flatMap((t) => t.rows);
-    const total = { created: 0, updated: 0, skipped: 0, no_email: 0 };
+    const total = { created: 0, updated: 0, skipped: 0, no_email: 0, bad_email: 0 };
     setError('');
     try {
       for (let i = 0; i < rows.length; i += CHUNK) {
@@ -150,6 +150,7 @@ export function Importer({ onDone }) {
         <p className="flex items-center gap-2 text-sm text-emerald-400">
           <CheckCircle2 className="h-4 w-4" />
           {result.created} added, {result.updated} updated{result.no_email ? `, ${result.no_email} need an email` : ''}.
+          {result.bad_email ? ` ${result.bad_email} ${result.bad_email === 1 ? 'address was' : 'addresses were'} not valid and left blank. Add them on the People page.` : ''}
         </p>
       )}
       {error && <p className="text-sm text-red-400">{error}</p>}

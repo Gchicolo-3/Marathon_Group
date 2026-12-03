@@ -5,6 +5,7 @@ import { classifyReply, recordReply } from '../../../../lib/replies';
 import { isConnected, getThread, replyMessagesInThread } from '../../../../lib/google';
 import { checkTouchReplies } from '../../../../lib/keepwarm';
 import { ensureSchema } from '../../../../lib/schema';
+import { replyDetectionEnabled, REPLY_DETECTION_OFF } from '../../../../lib/flags';
 
 export const maxDuration = 300;
 
@@ -22,6 +23,10 @@ export async function GET(request) {
   if (!process.env.CRON_SECRET || auth !== `Bearer ${process.env.CRON_SECRET}`) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
+  // With GMAIL_REPLY_DETECTION off (the default) the app holds no Gmail read
+  // scope, so there is nothing this job can do: a clean no-op, no Gmail
+  // calls, no database writes. Mike marks replies by hand instead.
+  if (!replyDetectionEnabled()) return NextResponse.json(REPLY_DETECTION_OFF);
   if (!(await isConnected())) return NextResponse.json({ skipped: 'gmail not connected' });
 
   const summary = { checked: 0, replies: 0, positive: 0, errors: [] };

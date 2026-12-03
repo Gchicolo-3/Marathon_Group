@@ -33,6 +33,14 @@ assert.strictEqual(phaseBCronsEnabled({ ENABLE_PHASE_B_CRONS: '0' }), false);
 assert.strictEqual(phaseBCronsEnabled({ ENABLE_PHASE_B_CRONS: '1' }), true);
 assert.strictEqual(phaseBCronsEnabled({ ENABLE_PHASE_B_CRONS: ' 1 ' }), true);
 
+// Gmail reply detection: off unless exactly "1".
+const { replyDetectionEnabled } = require('../lib/flags');
+assert.strictEqual(replyDetectionEnabled({}), false);
+assert.strictEqual(replyDetectionEnabled({ GMAIL_REPLY_DETECTION: 'true' }), false);
+assert.strictEqual(replyDetectionEnabled({ GMAIL_REPLY_DETECTION: '0' }), false);
+assert.strictEqual(replyDetectionEnabled({ GMAIL_REPLY_DETECTION: '1' }), true);
+assert.strictEqual(replyDetectionEnabled({ GMAIL_REPLY_DETECTION: ' 1 ' }), true);
+
 // vercel.json still schedules the Phase A jobs.
 const crons = require('../vercel.json').crons.map((c) => c.path);
 assert.ok(crons.includes('/api/cron/keepwarm'), 'keep warm Sunday cron is scheduled');

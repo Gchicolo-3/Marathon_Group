@@ -1,19 +1,17 @@
 import Link from 'next/link';
-import { IBM_Plex_Sans, IBM_Plex_Mono } from 'next/font/google';
 import { HeaderChrome } from '../components/header-chrome';
+// Fonts are self hosted from the @fontsource packages (SIL Open Font License
+// 1.1) instead of the Google Fonts loader, so the build never downloads
+// fonts from Google. Same faces and weights as before: IBM Plex Sans
+// 400 to 700 and IBM Plex Mono 400 and 500, latin subset. The --font-sans
+// and --font-mono variables Tailwind reads are set in globals.css.
+import '@fontsource/ibm-plex-sans/latin-400.css';
+import '@fontsource/ibm-plex-sans/latin-500.css';
+import '@fontsource/ibm-plex-sans/latin-600.css';
+import '@fontsource/ibm-plex-sans/latin-700.css';
+import '@fontsource/ibm-plex-mono/latin-400.css';
+import '@fontsource/ibm-plex-mono/latin-500.css';
 import './globals.css';
-
-const plexSans = IBM_Plex_Sans({
-  subsets: ['latin'],
-  weight: ['400', '500', '600', '700'],
-  variable: '--font-sans',
-});
-
-const plexMono = IBM_Plex_Mono({
-  subsets: ['latin'],
-  weight: ['400', '500'],
-  variable: '--font-mono',
-});
 
 export const metadata = {
   title: 'Marathon Group CRM',
@@ -22,7 +20,7 @@ export const metadata = {
 
 export default function RootLayout({ children }) {
   return (
-    <html lang="en" className={`${plexSans.variable} ${plexMono.variable}`}>
+    <html lang="en">
       <body className="min-h-screen font-sans">
         <header className="sticky top-0 z-20 flex h-16 items-center gap-4 border-b sm:gap-10 border-white/[0.07] bg-[#0B1120]/85 px-6 backdrop-blur-xl lg:px-10">
           <Link href="/keep-warm" className="flex items-center gap-3">

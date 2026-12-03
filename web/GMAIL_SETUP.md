@@ -6,7 +6,13 @@ reply reader checks those threads every 15 minutes on weekdays and feeds new
 replies through classifyReply and recordReply (so first_reply_at, the billing
 trigger, still fires exactly once).
 
-Scopes requested: gmail.send and gmail.readonly only. Tokens are stored in
+Update (December 2026): the reply reader is now behind GMAIL_REPLY_DETECTION
+and is OFF by default. With it off the app asks only for openid, email and
+gmail.send, the reply job returns "skipped", and Mike marks replies by hand.
+With GMAIL_REPLY_DETECTION=1 it asks for gmail.send and gmail.readonly and
+works as described below. See web/README.md.
+
+Scopes requested: see above (gmail.readonly only when the flag is on). Tokens are stored in
 gmail_accounts encrypted with AES-256-GCM (TOKEN_ENC_KEY). Nothing logs a
 token. Without the Google env vars the app behaves exactly as before: Approve
 approves, Send hands back the mailto link.
@@ -23,9 +29,10 @@ same email gate as Approve.
 6. App name: Marathon CRM. User support email: yours. Developer contact email: yours. Save.
 7. Audience: choose External. Save. Leave Publishing status as Testing.
 8. Open Audience (or Test users). Click Add users. Add Mike's Gmail address and your own Gmail address. Save.
-9. Data access (or Scopes). Click Add or remove scopes. Filter for Gmail API. Tick
-   https://www.googleapis.com/auth/gmail.send and
-   https://www.googleapis.com/auth/gmail.readonly. Update. Save.
+9. Data access (or Scopes). Click Add or remove scopes. Tick openid,
+   .../auth/userinfo.email and https://www.googleapis.com/auth/gmail.send.
+   Only if GMAIL_REPLY_DETECTION=1, also tick
+   https://www.googleapis.com/auth/gmail.readonly (a restricted scope). Update. Save.
 10. Left menu, Clients (or Credentials). Create credentials, OAuth client ID.
 11. Application type: Web application. Name: Marathon dashboard.
 12. Authorized redirect URIs, Add URI, paste exactly:
@@ -34,9 +41,11 @@ same email gate as Approve.
 
 Note: in Testing mode Google expires refresh tokens after 7 days. Mike would
 have to click Connect Gmail again weekly. When this is working, come back to
-the consent screen and click Publish app. Google may show a warning about
-verification; for these two scopes with a single internal user that is fine
-to proceed, and the tokens then stop expiring.
+the consent screen and click Publish app. gmail.send is a sensitive scope
+and gmail.readonly is a restricted scope, so publishing means Google
+verification. With gmail.readonly it also means a yearly third party
+security assessment. That is the main reason reply detection is off by
+default.
 
 ## B. Vercel env vars
 Project Settings, Environment Variables, Production (and Preview if you test on previews). Add:
