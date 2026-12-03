@@ -33,27 +33,31 @@ function mapHeaders(headers) {
   return map;
 }
 
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const { STRICT_EMAIL_RE, cleanEmail, cleanLine, cleanMultiline, cleanCadence, LIMITS } = require('./sanitize');
+
+// Kept for older callers. The real check is cleanEmail in lib/sanitize.js.
+const EMAIL_RE = STRICT_EMAIL_RE;
 
 // One spreadsheet row (array) -> clean contact object, or null if empty.
+// An email that is not exactly one valid address (line breaks, spaces,
+// angle brackets, commas, semicolons, over 254 characters...) becomes ''.
 function normalizeRow(cells, map, tab) {
-  const get = (f) => (map[f] === undefined ? '' : String(cells[map[f]] ?? '').trim());
+  const raw = (f) => (map[f] === undefined ? '' : String(cells[map[f]] ?? ''));
+  const get = (f) => cleanLine(raw(f), 1000);
   let name = get('name');
   if (!name) name = [get('first'), get('last')].filter(Boolean).join(' ');
-  let email = get('email').toLowerCase().replace(/^mailto:/, '');
-  if (email && !EMAIL_RE.test(email)) email = '';
+  const email = cleanEmail(raw('email'));
   if (!name && email) name = email.split('@')[0];
   if (!name) return null;
-  const cadence = parseInt(get('cadence'), 10);
   return {
-    name: name.slice(0, 200),
+    name: cleanLine(name, LIMITS.name),
     email,
-    company: get('company').slice(0, 200),
-    title: get('title').slice(0, 200),
-    phone: get('phone').slice(0, 60),
-    note: get('note').slice(0, 1000),
-    cadence_days: Number.isFinite(cadence) && cadence >= 7 ? Math.min(cadence, 730) : null,
-    tab: tab ? String(tab).slice(0, 100) : null,
+    company: cleanLine(raw('company'), LIMITS.company),
+    title: cleanLine(raw('title'), LIMITS.title),
+    phone: cleanLine(raw('phone'), LIMITS.phone),
+    note: cleanMultiline(raw('note'), LIMITS.note),
+    cadence_days: cleanCadence(get('cadence')),
+    tab: tab ? cleanLine(tab, LIMITS.tab) || null : null,
   };
 }
 

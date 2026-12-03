@@ -7,6 +7,7 @@
 // no I/O and are unit tested in scripts/test-keepwarm.js.
 const Anthropic = require('@anthropic-ai/sdk');
 const db = require('./db');
+const { replyDetectionEnabled, REPLY_DETECTION_OFF } = require('./flags');
 
 const DEFAULT_SETTINGS = {
   default_cadence_days: 90,
@@ -59,7 +60,8 @@ function clampCadence(n) {
 
 /* ------------------------------- import ------------------------------- */
 
-const { mapHeaders, normalizeRow, spreadOffsetDays, findHeaderRow, EMAIL_RE } = require('./keepwarm-parse');
+const { mapHeaders, normalizeRow, spreadOffsetDays, findHeaderRow } = require('./keepwarm-parse');
+const { cleanEmail, isValidEmail, cleanLine, cleanMultiline, sanitizeImportRow, LIMITS } = require('./sanitize');
 
 async function upsertCompany(name) {
   const r = await db.query(
@@ -71,14 +73,19 @@ async function upsertCompany(name) {
 }
 
 // rows: normalized contacts. startIndex keeps the spread going across chunks.
+// Every row is cleaned again here (lib/sanitize.js): the browser's own
+// normalizing is a convenience, not a guarantee. A bad email address is
+// dropped and counted in bad_email; the person is still imported.
 async function importContacts(rows, { startIndex = 0 } = {}) {
   const settings = await getSettings();
-  const out = { created: 0, updated: 0, skipped: 0, no_email: 0 };
+  const out = { created: 0, updated: 0, skipped: 0, no_email: 0, bad_email: 0 };
   const companyIds = new Map();
 
   for (let i = 0; i < rows.length; i++) {
-    const row = rows[i];
-    if (!row || !row.name) { out.skipped++; continue; }
+    const clean = sanitizeImportRow(rows[i]);
+    if (!clean) { out.skipped++; continue; }
+    const row = clean.row;
+    if (clean.emailRejected) out.bad_email++;
     const cadence = row.cadence_days || null;
     const offset = spreadOffsetDays(startIndex + i, cadence || settings.default_cadence_days);
     const companyName = row.company || NO_COMPANY;
@@ -135,7 +142,8 @@ async function listPeople() {
     `SELECT c.id, c.name, c.title, c.email, c.phone, c.cadence_days, c.last_touch_at, c.next_touch_at,
             c.relationship_note, c.list_tab, co.name AS company,
             (SELECT max(t.replied_at) FROM touches t WHERE t.contact_id = c.id) AS last_reply_at,
-            EXISTS (SELECT 1 FROM touches t WHERE t.contact_id = c.id AND t.status = 'pending') AS has_pending
+            EXISTS (SELECT 1 FROM touches t WHERE t.contact_id = c.id AND t.status = 'pending') AS has_pending,
+            EXISTS (SELECT 1 FROM touches t WHERE t.contact_id = c.id AND t.status = 'sent' AND t.replied_at IS NULL) AS has_unreplied_sent
      FROM contacts c JOIN companies co ON co.id = c.company_id
      WHERE c.keep_warm
      ORDER BY c.next_touch_at ASC NULLS LAST, c.name`
@@ -148,11 +156,12 @@ async function updatePerson(id, patch) {
   const vals = [id];
   const set = (col, v) => { vals.push(v); fields.push(`${col} = $${vals.length}`); };
   if ('email' in patch) {
-    const e = String(patch.email || '').trim().toLowerCase();
-    if (e && !EMAIL_RE.test(e)) throw new Error('That email address does not look right');
+    const raw = String(patch.email ?? '').trim();
+    const e = cleanEmail(raw);
+    if (raw && !e) throw new Error('That email address does not look right. Use one plain address, like name@company.com.');
     set('email', e || null);
   }
-  if ('relationship_note' in patch) set('relationship_note', String(patch.relationship_note || '').slice(0, 1000) || null);
+  if ('relationship_note' in patch) set('relationship_note', cleanMultiline(patch.relationship_note, LIMITS.note) || null);
   if ('cadence_days' in patch) set('cadence_days', patch.cadence_days ? clampCadence(patch.cadence_days) : null);
   if ('keep_warm' in patch) set('keep_warm', !!patch.keep_warm);
   if ('touch_now' in patch && patch.touch_now) fields.push(`next_touch_at = now()`);
@@ -164,13 +173,27 @@ async function updatePerson(id, patch) {
 /* ------------------------------ drafting ------------------------------ */
 
 let client;
+// Requests time out after 45s (the SDK default is 10 minutes, longer than a
+// cron run may last). The SDK still retries transient failures twice.
 function getClient() {
   if (!client) {
-    if (!process.env.ANTHROPIC_API_KEY) throw new Error('ANTHROPIC_API_KEY is not set');
-    client = new Anthropic();
+    if (!aiConfigured()) {
+      const err = new Error('ANTHROPIC_API_KEY is not set');
+      err.code = 'AI_NOT_CONFIGURED';
+      throw err;
+    }
+    client = new Anthropic({ timeout: 45 * 1000, maxRetries: 2 });
   }
   return client;
 }
+
+function aiConfigured() {
+  return !!(client || String(process.env.ANTHROPIC_API_KEY || '').trim());
+}
+
+// Tests swap in a mock: setClient({ messages: { create: async () => ... } }).
+// setClient(null) goes back to the real SDK client.
+function setClient(c) { client = c || undefined; }
 
 const BANNED = [
   'i hope this email finds you well', 'hope this finds you well', 'just checking in', 'circling back',
@@ -239,10 +262,44 @@ Return ONLY valid JSON: {"subject": "...", "body": "..."}`;
   if (bad.length) {
     draft = await generate(`${prompt}\n\nA previous attempt used banned phrases (${bad.join(', ')}). Rewrite without them.`);
   }
+  if (!draft || typeof draft.body !== 'string' || !draft.body.trim()) throw new Error('The AI returned an empty note');
   return {
-    subject: String(draft.subject || `${firstName}, quick hello`).slice(0, 150),
+    subject: oneLine(draft.subject || `${firstName}, quick hello`).slice(0, 150),
     body: cleanNote(draft.body, s.sign_off),
+    source: 'ai',
   };
+}
+
+// One line of text: line breaks and other control characters become spaces.
+function oneLine(s) {
+  return cleanLine(s, 10000);
+}
+
+// Plain note used when the AI is not configured or fails. It is still only
+// a draft in This Week: Mike reads it, edits it if he wants, and taps Send.
+// It uses only the first name and his sign off, never the private note.
+function templateNote(contact, settings) {
+  const s = settings || DEFAULT_SETTINGS;
+  const firstName = oneLine(String(contact?.name || '').split(/\s+/)[0]) || 'Hi';
+  const body = `${firstName},\n\nIt has been a while since we caught up. How are things going on your end? Would be good to grab a coffee or a quick call when you have some time.`;
+  return {
+    subject: 'catching up',
+    body: cleanNote(body, s.sign_off),
+    source: 'template',
+  };
+}
+
+// AI draft when possible, otherwise the template. Returns the draft plus
+// ai_error (a short reason, for the run log) when the template was used.
+async function draftOrTemplate(contact, { settings, skipAi = false } = {}) {
+  if (!skipAi && aiConfigured()) {
+    try {
+      return await draftNote(contact, { settings });
+    } catch (err) {
+      return { ...templateNote(contact, settings), ai_failed: true, ai_error: String(err.message || 'AI call failed').slice(0, 200) };
+    }
+  }
+  return { ...templateNote(contact, settings), ai_error: aiConfigured() ? 'AI skipped after earlier failures' : 'ANTHROPIC_API_KEY is not set' };
 }
 
 async function contactForDraft(contactId) {
@@ -269,6 +326,10 @@ async function createWeeklyTouches({ force = false } = {}) {
   const room = Math.max(0, s.weekly_max - waiting);
   const errors = [];
   let drafted = 0;
+  let templated = 0;
+  // After two AI failures in one run, stop calling it and use the template
+  // for everyone else, so an outage cannot eat the whole cron time limit.
+  let aiFailures = 0;
   if (room > 0) {
     const due = (
       await db.query(
@@ -284,19 +345,31 @@ async function createWeeklyTouches({ force = false } = {}) {
     for (const row of due) {
       try {
         const contact = await contactForDraft(row.id);
-        const d = await draftNote(contact, { settings: s });
+        if (!contact) continue;
+        if (!isValidEmail(contact.email)) {
+          errors.push(`contact ${row.id}: email address is not valid, fix it on the People page`);
+          continue;
+        }
+        const d = await draftOrTemplate(contact, { settings: s, skipAi: aiFailures >= 2 });
+        if (d.ai_failed) aiFailures++;
+        if (d.ai_error) errors.push(`contact ${row.id}: template used (${d.ai_error})`);
+        // touches_one_pending_uidx allows one pending note per person, so a
+        // second run (or an overlapping one) inserts nothing for them.
         const ins = await db.query(
-          `INSERT INTO touches (contact_id, subject, body) VALUES ($1, $2, $3)
+          `INSERT INTO touches (contact_id, subject, body, draft_source) VALUES ($1, $2, $3, $4)
            ON CONFLICT DO NOTHING RETURNING id`,
-          [row.id, d.subject, d.body]
+          [row.id, d.subject, d.body, d.source]
         );
-        if (ins.rows.length) drafted++;
+        if (ins.rows.length) {
+          drafted++;
+          if (d.source === 'template') templated++;
+        }
       } catch (err) {
         errors.push(`contact ${row.id}: ${err.message}`);
       }
     }
   }
-  return { drafted, waiting: waiting + drafted, errors };
+  return { drafted, templated, waiting: waiting + drafted, errors };
 }
 
 // Waiting notes. People removed from keep warm drop out of This Week and the
@@ -304,7 +377,7 @@ async function createWeeklyTouches({ force = false } = {}) {
 // so putting someone back on keep warm brings their note back.
 async function listQueue() {
   const r = await db.query(
-    `SELECT t.id, t.subject, t.body, t.created_at, t.contact_id,
+    `SELECT t.id, t.subject, t.body, t.created_at, t.contact_id, t.draft_source,
             c.name, c.title, c.email, c.relationship_note, c.list_tab, c.last_touch_at, c.cadence_days,
             co.name AS company
      FROM touches t JOIN contacts c ON c.id = t.contact_id JOIN companies co ON co.id = c.company_id
@@ -316,7 +389,7 @@ async function listQueue() {
 
 async function recentSent(limit = 20) {
   const r = await db.query(
-    `SELECT t.id, t.subject, t.sent_at, t.replied_at, t.reply_snippet, c.name, co.name AS company
+    `SELECT t.id, t.contact_id, t.subject, t.sent_at, t.replied_at, t.reply_snippet, t.reply_source, c.name, co.name AS company
      FROM touches t JOIN contacts c ON c.id = t.contact_id JOIN companies co ON co.id = c.company_id
      WHERE t.status = 'sent' ORDER BY t.sent_at DESC LIMIT $1`,
     [limit]
@@ -339,9 +412,22 @@ async function redraftTouch(id, instructions) {
   const t = await getTouch(id);
   if (!t || t.status !== 'pending') throw new Error('That note is no longer waiting');
   const contact = await contactForDraft(t.contact_id);
-  const d = await draftNote(contact, { instructions: String(instructions || '').slice(0, 500) });
-  await db.query(`UPDATE touches SET subject = $2, body = $3, instructions = $4 WHERE id = $1`, [id, d.subject, d.body, instructions || null]);
-  return { ...t, ...d };
+  // Redo is an explicit request for a rewrite, so there is no template
+  // fallback here: the note stays as it was and Mike sees a plain message.
+  let d;
+  try {
+    d = await draftNote(contact, { instructions: String(instructions || '').slice(0, 500) });
+  } catch (err) {
+    console.error('redraft failed:', err.message);
+    throw new Error(err.code === 'AI_NOT_CONFIGURED'
+      ? 'Rewriting is not available right now (the AI is not set up). You can still edit the note by hand and send it.'
+      : 'The AI did not answer, so the note was not rewritten. Try again in a few minutes, or edit it by hand.');
+  }
+  await db.query(
+    `UPDATE touches SET subject = $2, body = $3, instructions = $4, draft_source = 'ai' WHERE id = $1`,
+    [id, d.subject, d.body, instructions || null]
+  );
+  return { ...t, subject: d.subject, body: d.body, draft_source: 'ai' };
 }
 
 async function skipTouch(id) {
@@ -361,9 +447,16 @@ async function sendTouch(id, { subject, body } = {}) {
   const contact = await contactForDraft(t.contact_id);
   if (!contact?.keep_warm) throw new Error(`${contact?.name || 'This person'} was removed from keep warm, so this note was not sent.`);
   if (!contact?.email) throw new Error(`No email address for ${contact?.name || 'this person'}. Add one on the People page.`);
+  // Rows imported before the stricter check may hold a bad address (for
+  // example one with a line break in it). Refuse before claiming the note.
+  if (!isValidEmail(contact.email)) {
+    throw new Error(`The email address for ${contact.name || 'this person'} does not look right, so nothing was sent. Fix it on the People page.`);
+  }
   if (!(await google.isConnected())) throw new Error('Gmail is not connected. Connect it in Settings.');
 
-  const finalSubject = String(subject ?? t.subject ?? '').trim() || 'hello';
+  // A subject is one line. Line breaks pasted into it become spaces (and
+  // buildMime refuses any that get through).
+  const finalSubject = oneLine(subject ?? t.subject ?? '').slice(0, 200) || 'hello';
   const finalBody = String(body ?? t.body ?? '').trim();
   if (!finalBody) throw new Error('The note is empty');
 
@@ -372,7 +465,7 @@ async function sendTouch(id, { subject, body } = {}) {
   if (!claim.rows.length) throw new Error('That note is already being sent');
 
   try {
-    const sent = await google.sendMail({ to: contact.email, toName: contact.name, subject: finalSubject, body: finalBody });
+    const sent = await google.sendMail({ to: cleanEmail(contact.email), toName: oneLine(contact.name), subject: finalSubject, body: finalBody });
     const cadence = await cadenceFor(t.contact_id);
     await db.query(
       `UPDATE touches SET status = 'sent', sent_at = now(), subject = $2, body = $3,
@@ -390,10 +483,55 @@ async function sendTouch(id, { subject, body } = {}) {
   }
 }
 
+// The one place a keep warm reply is recorded, whether the Gmail reader
+// found it (source 'gmail') or Mike ticked "Replied" (source 'manual').
+// Sets replied_at once, then restarts the person's cadence from today so
+// the next note comes a full cycle after the conversation. Returns true
+// when this call recorded the reply, false when it was already recorded.
+async function recordTouchReply(touchId, { snippet = null, source = 'manual' } = {}) {
+  const r = await db.query(
+    `UPDATE touches SET replied_at = now(), reply_snippet = $2, reply_source = $3
+     WHERE id = $1 AND status = 'sent' AND replied_at IS NULL RETURNING contact_id`,
+    [touchId, snippet ? String(snippet).slice(0, 300) : null, source === 'gmail' ? 'gmail' : 'manual']
+  );
+  const contactId = r.rows[0]?.contact_id;
+  if (!contactId) return false;
+  const cadence = await cadenceFor(contactId);
+  await db.query(
+    `UPDATE contacts SET next_touch_at = now() + ($2 || ' days')::interval WHERE id = $1`,
+    [contactId, String(cadence)]
+  );
+  return true;
+}
+
+// "Replied" tick on a sent note (This Week, Recently sent).
+async function markTouchReplied(id) {
+  const t = await getTouch(id);
+  if (!t || t.status !== 'sent') throw new Error('Only a sent note can be marked as replied');
+  if (t.replied_at) return { ok: true, already: true };
+  await recordTouchReply(id, { source: 'manual' });
+  return { ok: true };
+}
+
+// "Replied" tick on a person (People page): marks their latest sent note
+// that has no reply yet.
+async function markPersonReplied(contactId) {
+  const r = await db.query(
+    `SELECT id FROM touches WHERE contact_id = $1 AND status = 'sent' AND replied_at IS NULL
+     ORDER BY sent_at DESC NULLS LAST, id DESC LIMIT 1`,
+    [contactId]
+  );
+  if (!r.rows.length) throw new Error('No sent note without a reply for this person');
+  await recordTouchReply(r.rows[0].id, { source: 'manual' });
+  return { ok: true, touch_id: r.rows[0].id };
+}
+
 // Reply reader for touches. Marks replied_at the first time the person
-// answers in the same Gmail thread.
+// answers in the same Gmail thread. Does nothing unless
+// GMAIL_REPLY_DETECTION=1 (the gmail.readonly scope is only requested then).
 async function checkTouchReplies(limit = 40) {
   const google = require('./google');
+  if (!replyDetectionEnabled()) return { checked: 0, replies: 0, skipped: REPLY_DETECTION_OFF.skipped };
   if (!(await google.isConnected())) return { checked: 0, replies: 0, skipped: 'gmail not connected' };
   const rows = (
     await db.query(
@@ -410,8 +548,7 @@ async function checkTouchReplies(limit = 40) {
     try {
       const { thread, ownEmail } = await google.getThread(row.gmail_thread_id);
       const found = google.replyMessagesInThread(thread, { ownEmail, afterMs: new Date(row.sent_at).getTime() - 60000 });
-      if (found.length) {
-        await db.query(`UPDATE touches SET replied_at = now(), reply_snippet = $2 WHERE id = $1`, [row.id, found[0].text.slice(0, 300)]);
+      if (found.length && (await recordTouchReply(row.id, { snippet: found[0].text.slice(0, 300), source: 'gmail' }))) {
         replies++;
       }
     } catch (err) {
@@ -468,6 +605,8 @@ async function setupStatus() {
     people: counts.people,
     with_email: counts.with_email,
     voice_samples: (s.voice_samples || []).length,
+    reply_detection: replyDetectionEnabled(),
+    ai_configured: aiConfigured(),
     settings: s,
   };
 }
@@ -477,6 +616,8 @@ module.exports = {
   getSettings, saveSettings,
   mapHeaders, normalizeRow, spreadOffsetDays, cleanNote, bannedIn,
   importContacts, listPeople, updatePerson,
-  draftNote, createWeeklyTouches, listQueue, recentSent, redraftTouch, skipTouch, sendTouch,
+  draftNote, templateNote, draftOrTemplate, aiConfigured, setClient,
+  createWeeklyTouches, listQueue, recentSent, redraftTouch, skipTouch, sendTouch,
+  recordTouchReply, markTouchReplied, markPersonReplied,
   checkTouchReplies, sendWeeklyDigest, setupStatus,
 };

@@ -1,7 +1,8 @@
 // Google sign in session. The cookie is "<payload>.<signature>" where the
 // payload is base64url JSON { e: email, x: expiry ms } and the signature is
-// an HMAC-SHA256 keyed by SESSION_SECRET (falls back to TOKEN_ENC_KEY, which
-// is already set wherever Google sign in works). Every request re-checks the
+// an HMAC-SHA256 keyed by SESSION_SECRET. If SESSION_SECRET is missing it
+// falls back to TOKEN_ENC_KEY (so existing sessions keep working), logs a
+// one time server warning, and Settings shows the owner a small warning. Every request re-checks the
 // email against ALLOWED_EMAILS, so removing an address in Vercel locks that
 // person out on their next click. There is no shared password any more.
 // Uses Web Crypto so it runs in both middleware (edge) and route handlers.
@@ -13,8 +14,29 @@ export const SESSION_MAX_AGE = 60 * 60 * 24 * 90;
 
 const enc = new TextEncoder();
 
+// True when SESSION_SECRET is set. When it is not, sessions are signed with
+// TOKEN_ENC_KEY instead (the old behavior, kept so nobody is signed out),
+// which means one leaked value would expose both the stored Gmail tokens
+// and the ability to forge a session. SESSION_SECRET should be its own
+// random value: openssl rand -hex 32.
+export function sessionSecretIsSet(env = process.env) {
+  return String(env.SESSION_SECRET || '').trim().length > 0;
+}
+
+let warnedFallback = false;
+
 function secret() {
-  const s = (process.env.SESSION_SECRET || process.env.TOKEN_ENC_KEY || '').trim();
+  const own = (process.env.SESSION_SECRET || '').trim();
+  if (!own && !warnedFallback) {
+    warnedFallback = true;
+    // Never log the value, only that the fallback is in use.
+    console.warn(
+      'SECURITY WARNING: SESSION_SECRET is not set, so session cookies are signed with TOKEN_ENC_KEY. ' +
+      'Set SESSION_SECRET to its own random value (for example: openssl rand -hex 32) in Vercel. ' +
+      'Everyone will need to sign in again once after it is set.'
+    );
+  }
+  const s = (own || process.env.TOKEN_ENC_KEY || '').trim();
   if (s.length < 24) throw new Error('SESSION_SECRET (or TOKEN_ENC_KEY) is not set');
   return 'marathon-session-v2:' + s;
 }

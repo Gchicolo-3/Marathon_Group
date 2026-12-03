@@ -9,7 +9,7 @@ What it does: every Sunday morning it picks the people in your network who are d
 1. Open the link George sent you.
 2. Tap Sign in with Google.
 3. Pick the Gmail account you send email from.
-4. Google asks to let the app send email for you and read replies to the notes it sends. Tick both boxes and continue.
+4. Google asks to let the app send email for you. Tick the box and continue. (If George has turned on automatic reply reading, Google also asks to read replies to the notes it sends. Tick both boxes.)
 
 Only addresses George has set up can get in. Anyone else gets turned away.
 

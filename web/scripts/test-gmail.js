@@ -34,15 +34,99 @@ test('tokens round trip through AES-256-GCM and never appear in the blob', () =>
   assert.throws(() => decrypt(blob.slice(0, -2) + 'xx'));
 });
 
-test('authUrl asks for offline access, consent, and only the two Gmail scopes', () => {
+test('authUrl with reply detection OFF (default): send only, no gmail.readonly', () => {
+  delete process.env.GMAIL_REPLY_DETECTION;
   const u = new URL(google.authUrl('abc', 'https://example.test/api/google/callback'));
   assert.strictEqual(u.searchParams.get('access_type'), 'offline');
   assert.strictEqual(u.searchParams.get('prompt'), 'select_account consent');
   assert.strictEqual(u.searchParams.get('state'), 'abc');
-  assert.deepStrictEqual(u.searchParams.get('scope').split(' '), [
-    'https://www.googleapis.com/auth/gmail.send',
-    'https://www.googleapis.com/auth/gmail.readonly',
-  ]);
+  const scopes = u.searchParams.get('scope').split(' ');
+  assert.deepStrictEqual(scopes, ['openid', 'email', 'https://www.googleapis.com/auth/gmail.send']);
+  assert.ok(!scopes.some((s) => s.includes('readonly')));
+});
+
+test('authUrl with reply detection ON asks for the same two Gmail scopes as before', () => {
+  process.env.GMAIL_REPLY_DETECTION = '1';
+  try {
+    const u = new URL(google.authUrl('abc', 'https://example.test/api/google/callback'));
+    assert.deepStrictEqual(u.searchParams.get('scope').split(' '), [
+      'https://www.googleapis.com/auth/gmail.send',
+      'https://www.googleapis.com/auth/gmail.readonly',
+    ]);
+  } finally {
+    delete process.env.GMAIL_REPLY_DETECTION;
+  }
+});
+
+test('connectWithCode with reply detection OFF reads the address from userinfo, not Gmail', async () => {
+  delete process.env.GMAIL_REPLY_DETECTION;
+  const db = require('../lib/db');
+  const realQuery = db.query;
+  const stored = [];
+  db.query = async (sql, params) => { stored.push({ sql, params }); return { rows: [] }; };
+  const urls = [];
+  google.setHttp(async (url) => {
+    urls.push(url);
+    if (url.includes('oauth2.googleapis.com/token')) {
+      return { ok: true, status: 200, json: async () => ({ access_token: 'a', refresh_token: 'r', expires_in: 3600, scope: 'openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/gmail.send' }) };
+    }
+    if (url.includes('openidconnect.googleapis.com/v1/userinfo')) {
+      return { ok: true, status: 200, json: async () => ({ email: 'Owner@Example.com', email_verified: true }) };
+    }
+    return { ok: false, status: 403, json: async () => ({ error: 'should not be called' }) };
+  });
+  try {
+    const out = await google.connectWithCode('code', { redirectUri: 'https://example.test/api/google/callback' });
+    assert.deepStrictEqual(out, { email: 'owner@example.com', connected: true });
+    assert.ok(!urls.some((u) => u.includes('gmail.googleapis.com')), 'no Gmail read call');
+    assert.ok(stored.some((s) => /INSERT INTO gmail_accounts/.test(s.sql)));
+  } finally {
+    google.setHttp(null);
+    db.query = realQuery;
+  }
+});
+
+test('connectWithCode refuses when gmail.send was not granted', async () => {
+  delete process.env.GMAIL_REPLY_DETECTION;
+  google.setHttp(async () => ({ ok: true, status: 200, json: async () => ({ access_token: 'a', refresh_token: 'r', scope: 'openid email' }) }));
+  try {
+    await assert.rejects(google.connectWithCode('code', { redirectUri: 'x' }), /send permission/);
+  } finally {
+    google.setHttp(null);
+  }
+});
+
+test('getThread refuses while reply detection is off', async () => {
+  delete process.env.GMAIL_REPLY_DETECTION;
+  await assert.rejects(google.getThread('t1'), /reply detection is off/);
+});
+
+test('buildMime refuses CR or LF in To, To name, Subject and reply headers', () => {
+  const base = { from: 'mike@example.com', to: 'jane@example.com', subject: 'hi', body: 'b' };
+  const bad = [
+    { to: 'jane@example.com\r\nBcc: x@evil.test' },
+    { to: 'jane@example.com\nBcc: x@evil.test' },
+    { toName: 'Jane\r\nBcc: x@evil.test' },
+    { subject: 'hello\r\nBcc: x@evil.test' },
+    { subject: 'hello\nX-Header: y' },
+    { inReplyTo: '<a@b>\r\nBcc: x@evil.test' },
+    { references: '<a@b>\nBcc: x@evil.test' },
+    { to: 'jane@example.com, x@evil.test' },
+    { to: 'Jane <jane@example.com>' },
+    { to: 'jane@example.com;x@evil.test' },
+    { to: '' },
+  ];
+  for (const b of bad) {
+    assert.throws(() => google.buildMime({ ...base, ...b }), (err) => err.code === 'UNSAFE_HEADER', JSON.stringify(b));
+  }
+});
+
+test('buildMime encodes display names that could read as a second address', () => {
+  const { raw } = google.buildMime({ from: 'mike@example.com', to: 'jane@example.com', toName: 'Evil, <x@evil.test>', subject: 'hi', body: 'b' });
+  const mime = Buffer.from(raw, 'base64url').toString('utf8');
+  const toLine = mime.split('\r\n').find((l) => l.startsWith('To: '));
+  assert.match(toLine, /^To: =\?UTF-8\?B\?[A-Za-z0-9+/=]+\?= <jane@example\.com>$/);
+  assert.ok(!toLine.includes('evil.test'));
 });
 
 test('buildMime produces proper headers and threading fields', () => {

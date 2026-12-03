@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { Send, RotateCcw, SkipForward, Loader2, Sparkles, MessageCircleReply, CheckCircle2, ArrowRight } from 'lucide-react';
+import { Send, RotateCcw, SkipForward, Loader2, Sparkles, MessageCircleReply, CheckCircle2, ArrowRight, Check } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/card';
 import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
@@ -16,6 +16,7 @@ function fmt(d) {
 function NoteCard({ note, gmail, onGone, onUpdated }) {
   const [subject, setSubject] = useState(note.subject || '');
   const [body, setBody] = useState(note.body || '');
+  const [source, setSource] = useState(note.draft_source || null);
   const [instructions, setInstructions] = useState('');
   const [showRedo, setShowRedo] = useState(false);
   const [busy, setBusy] = useState('');
@@ -42,6 +43,7 @@ function NoteCard({ note, gmail, onGone, onUpdated }) {
         setBody(data.body);
         setInstructions('');
         setShowRedo(false);
+        setSource(data.draft_source);
         onUpdated?.();
       } else {
         onGone(action, note);
@@ -62,6 +64,13 @@ function NoteCard({ note, gmail, onGone, onUpdated }) {
           <span className="text-xs text-muted-foreground">{[note.title, company].filter(Boolean).join(', ')}</span>
           <span className="ml-auto text-xs text-muted-foreground">{note.last_touch_at ? `last note ${fmt(note.last_touch_at)}` : 'first note'}</span>
         </div>
+        {source === 'template' && (
+          <p>
+            <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-xs text-amber-300" title="The AI could not be reached when this note was written, so a plain template was used. Edit it or tap Redo to try the AI again.">
+              Template, AI was unavailable
+            </span>
+          </p>
+        )}
         {note.relationship_note && <p className="text-xs text-muted-foreground">Your note: {note.relationship_note}</p>}
         <p className="text-xs text-muted-foreground">To {note.email}</p>
         <Input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="Subject" />
@@ -105,6 +114,45 @@ function NoteCard({ note, gmail, onGone, onUpdated }) {
   );
 }
 
+// Manual "Replied" tick, shown on sent notes when Gmail reply detection is
+// off. Records the reply and restarts that person's cadence.
+function MarkReplied({ touchId, name, onDone }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function mark() {
+    setBusy(true);
+    setError('');
+    try {
+      const res = await fetch(`/api/keepwarm/touches/${touchId}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'replied' }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not save');
+      onDone?.(`Marked ${name} as replied. Their next note moves out a full cycle from today.`);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="text-right">
+      <button
+        type="button"
+        onClick={mark}
+        disabled={busy}
+        className="flex items-center gap-1 rounded-full border border-white/10 px-2 py-0.5 text-xs text-muted-foreground hover:border-emerald-500/40 hover:text-emerald-400"
+        title="Tap when they wrote back, so their next note is pushed out"
+      >
+        {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />} Replied
+      </button>
+      {error && <p className="mt-1 text-xs text-red-400">{error}</p>}
+    </div>
+  );
+}
+
 export default function KeepWarmPage() {
   const [data, setData] = useState(null);
   const [setup, setSetup] = useState(null);
@@ -131,7 +179,8 @@ export default function KeepWarmPage() {
       const res = await fetch('/api/keepwarm/queue', { method: 'POST' });
       const r = await res.json();
       if (!res.ok) throw new Error(r.error || 'Could not write notes');
-      setFlash(r.drafted ? `Wrote ${r.drafted} ${r.drafted === 1 ? 'note' : 'notes'}.` : 'Nobody is due this week. Use "Note this week" on the People page to pull someone forward.');
+      const plain = r.templated ? ` ${r.templated} used a plain template because the AI was unavailable. Look them over before sending.` : '';
+      setFlash(r.drafted ? `Wrote ${r.drafted} ${r.drafted === 1 ? 'note' : 'notes'}.${plain}` : 'Nobody is due this week. Use "Note this week" on the People page to pull someone forward.');
       await load();
     } catch (err) {
       setError(err.message);
@@ -213,10 +262,12 @@ export default function KeepWarmPage() {
                   <span className="text-xs text-muted-foreground"> {fmt(s.sent_at)}</span>
                   {s.reply_snippet && <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">&ldquo;{s.reply_snippet}&rdquo;</p>}
                 </div>
-                {s.replied_at && (
+                {s.replied_at ? (
                   <span className="flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-xs text-emerald-400">
                     <MessageCircleReply className="h-3 w-3" /> Replied
                   </span>
+                ) : !setup.reply_detection && (
+                  <MarkReplied touchId={s.id} name={s.name} onDone={(msg) => { setFlash(msg); load(); }} />
                 )}
               </div>
             ))}
